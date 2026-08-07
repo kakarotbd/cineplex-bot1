@@ -80,6 +80,30 @@ standing orders, a clickable seat map, and a console. It includes a voice
 assistant with a "Jarvis" wake word, using `faster-whisper` locally rather than
 the browser's speech API, which streams audio to Google and is unusable offline.
 
+**A public watch site (`public_watch.py`)**
+
+The bot is private — it books on your account. `public_watch.py` is the opposite:
+a page anyone can use that never touches a password and never books for anyone.
+People pick a show (even one not on sale yet) and give an email; when matching
+seats open, they get a mail with a link to Cineplex, where they log in as
+themselves and pay. The server stores only an email and some preferences.
+
+Two things make it safe to expose publicly:
+
+- **Double opt-in.** A watch does nothing until the address confirms it by
+  clicking a link only that inbox receives — otherwise the form is a spam cannon
+  for mailing arbitrary strangers.
+- **It can't spend money.** No booking, no checkout, no credentials — so unlike
+  the dashboard it's fine on a public port.
+
+One read of each cinema/movie/date serves every watch that wants it, so a
+thousand people waiting on one show cost one API call per cycle, not a thousand.
+
+```sh
+python public_watch.py          # serves on :8080
+PUBLIC_WATCH_DRYRUN=1 python public_watch.py    # log emails instead of sending
+```
+
 ## Commands
 
 | Command | |
@@ -165,7 +189,10 @@ absolutely, as `voice.py` does for `ffmpeg`.
 | File | |
 | --- | --- |
 | `telegram_bot.py` | the bot: UI, API client, seat rendering, checkout, standing orders, radar, alarm |
+| `public_watch.py` | public "tell me when tickets go live" site; no login, no booking |
+| `static/watch.html` | the public site's front-end |
 | `orders.json` | standing orders placed via `/watch`, so they survive a restart (gitignored) |
+| `watches.json` | public-site subscribers — emails + prefs (gitignored) |
 | `dashboard.py` | aiohttp control panel on `:8808`, running in the bot's own event loop |
 | `voice.py` | offline speech recognition and the learned voice profile |
 | `static/index.html` | the dashboard front-end |

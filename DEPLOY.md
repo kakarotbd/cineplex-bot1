@@ -57,14 +57,33 @@ but `rsync` does copy them to the server, which is what you want.
 
 ```sh
 cd ~/cineplex-bot
-touch orders.json heartbeat.json     # docker-compose mounts these as files
-echo '[]' > orders.json
+echo '[]' > orders.json                 # compose mounts these as files
+echo '[]' > watches.json
+touch heartbeat.json
 mkdir -p data
+export PUBLIC_BASE_URL="http://<public-ip>:8080"   # for the confirm/cancel links
 docker compose up -d --build
 docker compose logs -f
 ```
 
 First build takes 5–10 minutes: it downloads Chromium and its libraries.
+
+This starts **two** services from one image:
+
+- **`bot`** — the private Telegram bot. No public port; dashboard on loopback.
+- **`public-watch`** — the public site on port **8080**, safe to expose because
+  it never books and holds no credentials.
+
+Open the firewall for 8080 so people can reach the public site. Oracle needs it
+in **two** places — the VCN security list *and* the instance's own iptables:
+
+```sh
+# in the OCI console: VCN → Security List → add ingress 0.0.0.0/0 TCP 8080
+sudo iptables -I INPUT -p tcp --dport 8080 -j ACCEPT
+sudo netfilter-persistent save
+```
+
+The bot's dashboard (8808) stays closed — reach it only via the SSH tunnel.
 
 You should see:
 

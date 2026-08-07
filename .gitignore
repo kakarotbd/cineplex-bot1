@@ -10,6 +10,9 @@ login.json
 # ---- runtime state ----------------------------------------------------------
 # standing orders placed via /watch — your bookings, not the project's
 orders.json
+# public watch site subscribers — other people's emails; never commit them
+watches.json
+watches.json.tmp
 heartbeat.json
 .watchdog_state.json
 voice_profile.json

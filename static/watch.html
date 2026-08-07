@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cineplex Ticket Watch</title>
+<style>
+  :root{
+    --bg:#0b0d12; --card:#151922; --card2:#1c212c; --ink:#e7e9ee;
+    --muted:#8b93a4; --line:#2a3140; --accent:#7cc4ff; --accent2:#4a9eff;
+    --ok:#4ade80; --err:#ff8a8a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    background:radial-gradient(1200px 600px at 50% -10%,#1a2030,var(--bg));
+    color:var(--ink);min-height:100vh}
+  .wrap{max-width:32rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
+  .brand{display:flex;align-items:center;gap:.6rem;font-weight:700;letter-spacing:.02em;
+    font-size:1.05rem;color:var(--accent)}
+  h1{font-size:1.7rem;margin:.4rem 0 .3rem;line-height:1.2}
+  .sub{color:var(--muted);margin:0 0 1.8rem}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;
+    padding:1.6rem;box-shadow:0 10px 50px #0005}
+  label{display:block;font-size:.82rem;text-transform:uppercase;letter-spacing:.06em;
+    color:var(--muted);margin:1.1rem 0 .4rem}
+  input,select{width:100%;padding:.75rem .85rem;font-size:1rem;color:var(--ink);
+    background:var(--card2);border:1px solid var(--line);border-radius:11px;outline:none}
+  input:focus,select:focus{border-color:var(--accent2);box-shadow:0 0 0 3px #4a9eff33}
+  .row{display:flex;gap:.75rem}
+  .row>div{flex:1}
+  .hint{font-size:.8rem;color:var(--muted);margin-top:.35rem}
+  button{width:100%;margin-top:1.6rem;padding:.9rem;font-size:1.02rem;font-weight:650;
+    color:#04101f;background:linear-gradient(180deg,#9ccdff,var(--accent2));
+    border:0;border-radius:12px;cursor:pointer}
+  button:disabled{opacity:.6;cursor:default}
+  .msg{margin-top:1.1rem;padding:.85rem 1rem;border-radius:11px;font-size:.95rem;display:none}
+  .msg.ok{display:block;background:#173a26;border:1px solid #2b6b46;color:var(--ok)}
+  .msg.err{display:block;background:#3a1b1b;border:1px solid #6b2b2b;color:var(--err)}
+  .note{margin-top:2rem;font-size:.85rem;color:var(--muted);text-align:center;line-height:1.7}
+  .note b{color:var(--ink)}
+  datalist{color:#000}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">✦ STAR CINEPLEX</div>
+  <h1>Get told the second tickets go live</h1>
+  <p class="sub">Pick a show — even one that isn't on sale yet — and we'll email you
+    the moment matching seats open. You book on Cineplex with your own account.
+    We never see your password and never book for you.</p>
+
+  <div class="card">
+    <label for="cinema">Cinema</label>
+    <select id="cinema"></select>
+
+    <label for="movie">Movie</label>
+    <input id="movie" list="movielist" placeholder="Type a film — even one not out yet"
+           autocomplete="off">
+    <datalist id="movielist"></datalist>
+    <div class="hint">Leave blank to watch every film at this cinema.</div>
+
+    <div class="row">
+      <div>
+        <label for="date">Date</label>
+        <input id="date" type="date">
+        <div class="hint">Blank = any date.</div>
+      </div>
+      <div>
+        <label for="time">Earliest time</label>
+        <input id="time" type="time">
+        <div class="hint">Blank = any time.</div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="seats">Seats</label>
+        <select id="seats">
+          <option value="1">1</option><option value="2" selected>2</option>
+          <option value="3">3</option><option value="4">4</option>
+          <option value="5">5</option><option value="6">6</option>
+        </select>
+      </div>
+      <div>
+        <label for="email">Your email</label>
+        <input id="email" type="email" placeholder="you@example.com" autocomplete="email">
+      </div>
+    </div>
+
+    <button id="go">Watch for tickets</button>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <p class="note">You'll get a <b>confirmation email</b> first — the watch only
+    starts once you click the link in it.<br>One alert per watch, then it's done.
+    Cancel anytime from any email we send.</p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+async function loadCinemas(){
+  const {cinemas} = await (await fetch('/api/cinemas')).json();
+  $('cinema').innerHTML = cinemas.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+  loadMovies();
+}
+async function loadMovies(){
+  $('movielist').innerHTML = '';
+  try{
+    const {movies} = await (await fetch('/api/movies?loc='+$('cinema').value)).json();
+    $('movielist').innerHTML = movies.map(m=>`<option value="${m.replace(/"/g,'&quot;')}">`).join('');
+  }catch{}
+}
+$('cinema').addEventListener('change', loadMovies);
+
+$('go').addEventListener('click', async ()=>{
+  const msg = $('msg');
+  msg.className = 'msg';
+  const body = {
+    loc_id: $('cinema').value,
+    movie: $('movie').value.trim(),
+    show_date: $('date').value,
+    time_after: $('time').value,
+    seat_count: $('seats').value,
+    email: $('email').value.trim(),
+  };
+  if(!body.email){ msg.className='msg err'; msg.textContent='Enter your email.'; return; }
+  $('go').disabled = true; $('go').textContent = 'Setting up…';
+  try{
+    const r = await fetch('/api/watch', {method:'POST',
+      headers:{'content-type':'application/json'}, body: JSON.stringify(body)});
+    const d = await r.json();
+    if(r.ok && d.ok){
+      msg.className='msg ok';
+      msg.textContent = '✅ ' + d.message;
+      $('go').textContent = 'Watch created';
+    }else{
+      msg.className='msg err'; msg.textContent = d.error || 'Something went wrong.';
+      $('go').disabled = false; $('go').textContent = 'Watch for tickets';
+    }
+  }catch(e){
+    msg.className='msg err'; msg.textContent = 'Network error — try again.';
+    $('go').disabled = false; $('go').textContent = 'Watch for tickets';
+  }
+});
+
+loadCinemas();
+</script>
+</body>
+</html>

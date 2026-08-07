@@ -31,3 +31,28 @@ services:
       options:
         max-size: "10m"     # the bot is chatty; don't fill a free tier's disk
         max-file: "3"
+
+  # The public "tell me when tickets go live" site. Unlike the bot it CAN face
+  # the internet: it never books and holds no credentials, only emails and
+  # preferences. It reuses the same image and login.json (read-only browsing).
+  public-watch:
+    build: .
+    container_name: cineplex-public-watch
+    restart: unless-stopped
+    command: ["python", "-u", "public_watch.py"]
+    volumes:
+      - ./config.py:/app/config.py:ro
+      - ./login.json:/app/login.json:ro
+      - ./watches.json:/app/watches.json
+    environment:
+      - TZ=Asia/Dhaka
+      # Set this to your server's real public URL so the confirm / cancel links
+      # in emails point somewhere reachable.
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost:8080}
+    ports:
+      - "8080:8080"         # this one is meant to be reachable
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

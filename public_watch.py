@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""A public 'tell me when tickets go live' site for Star Cineplex.
+
+The private Telegram bot books on the operator's own account. This is the
+opposite: a page anyone can use, that never touches anyone's password and never
+books for them. People say what they want and give an email; when matching seats
+appear, they get a mail with a link to Cineplex's own site, where they log in as
+themselves and pay. The server stores an email address and some preferences —
+nothing that can spend money and no one's credentials.
+
+Two things are load-bearing here and easy to get wrong:
+
+  * Double opt-in. A public form that emails whoever you type into it is an
+    open spam cannon. So a watch does nothing until the address confirms it by
+    clicking a link only that inbox receives.
+
+  * One read of the schedule serves every watch that wants it. Many people
+    watching the same Friday show must not become many identical hits on a
+    nine-cinema chain's API — the poller fetches each cinema/movie/date once per
+    cycle and shares the result.
+
+Reading the schedule still needs a logged-in Cineplex session (an anonymous
+visit yields no API token at all). That session should be a DEDICATED, throwaway
+account used only to read public showtimes — never the operator's real one and
+never used to book. It's supplied the same way the bot's is, through login.json.
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import logging
+import os
+import re
+import secrets
+import smtplib
+import time
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+
+from aiohttp import web
+
+import telegram_bot as tb   # reuse the API client, seat scoring and helpers
+import config
+
+logging.basicConfig(format="%(asctime)s [%(levelname)s] %(message)s",
+                    level=logging.INFO)
+log = logging.getLogger("PublicWatch")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WATCHES_PATH = os.path.join(HERE, "watches.json")
+STATIC = os.path.join(HERE, "static")
+
+PORT = int(os.environ.get("PUBLIC_WATCH_PORT", "8080"))
+HOST = os.environ.get("PUBLIC_WATCH_HOST", "0.0.0.0")   # this one is meant to be public
+# Where confirm / cancel links point. Set to your server's public URL in prod.
+BASE_URL = os.environ.get("PUBLIC_BASE_URL", f"http://localhost:{PORT}").rstrip("/")
+CINEPLEX_URL = getattr(config, "BASE_URL", "https://ticket.cineplexbd.com/home")
+
+POLL_INTERVAL = int(os.environ.get("PUBLIC_POLL_INTERVAL", "180"))
+SEAT_LOOKUPS_PER_CYCLE = 80          # ceiling on /get-seat calls per cycle
+MAX_WATCHES_PER_EMAIL = 25
+MAX_TOTAL_WATCHES = 5000
+CONFIRM_TTL_HOURS = 48               # unconfirmed watches expire
+
+# Log instead of send, so the site can be exercised without mailing anyone.
+DRY_RUN = os.environ.get("PUBLIC_WATCH_DRYRUN", "") == "1"
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# --------------------------------------------------------------------------
+# Storage — a JSON list, written atomically. Same approach as orders.json.
+# --------------------------------------------------------------------------
+_lock = asyncio.Lock()
+
+def _load():
+    try:
+        with open(WATCHES_PATH) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return []
+    except Exception as e:
+        log.error(f"watches.json unreadable, starting empty: {e}")
+        return []
+
+def _save(rows):
+    tmp = WATCHES_PATH + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(rows, fh, indent=2)
+    os.replace(tmp, WATCHES_PATH)
+
+def _prune(rows):
+    """Drop unconfirmed watches older than the TTL, so abandoned form
+    submissions don't accumulate forever."""
+    cutoff = datetime.now() - timedelta(hours=CONFIRM_TTL_HOURS)
+    keep = []
+    for w in rows:
+        if not w.get("confirmed"):
+            try:
+                if datetime.fromisoformat(w["created"]) < cutoff:
+                    continue
+            except Exception:
+                pass
+        keep.append(w)
+    return keep
+
+# --------------------------------------------------------------------------
+# Email
+# --------------------------------------------------------------------------
+def _send_email(to, subject, body):
+    frm = getattr(config, "EMAIL_SENDER", None)
+    pw = getattr(config, "EMAIL_APP_PASSWORD", None)
+    if DRY_RUN or not (frm and pw):
+        log.info(f"[dry-run email] to={to} subject={subject!r}\n{body}")
+        return True
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = f"Cineplex Watch <{frm}>"
+    msg["To"] = to
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP_SSL(getattr(config, "SMTP_HOST", "smtp.gmail.com"),
+                              int(getattr(config, "SMTP_PORT", 465)), timeout=30) as s:
+            s.login(frm, pw)
+            s.send_message(msg)
+        log.info(f"email sent to {to}: {subject!r}")
+        return True
+    except Exception as e:
+        log.error(f"email to {to} failed: {e}")
+        return False
+
+async def send_email(to, subject, body):
+    return await asyncio.to_thread(_send_email, to, subject, body)
+
+def _watch_summary(w):
+    where = tb.LOCATIONS.get(w["loc_id"], w["loc_id"])
+    when = tb.pretty_date(w["show_date"]) if w.get("show_date") else "any date"
+    t = f" after {tb.format_time(w['time_after'])}" if w.get("time_after") else ""
+    return (f"{w.get('movie_label') or 'any movie'} — {where} — {when}{t} — "
+            f"{w['seat_count']} seat(s)")
+
+# --------------------------------------------------------------------------
+# Rate limiting: a sliding window per client IP, in memory.
+# --------------------------------------------------------------------------
+_hits: dict[str, list[float]] = {}
+def _rate_ok(ip, limit=6, window=600):
+    now = time.time()
+    q = [t for t in _hits.get(ip, []) if now - t < window]
+    q.append(now)
+    _hits[ip] = q
+    return len(q) <= limit
+
+# --------------------------------------------------------------------------
+# HTTP handlers
+# --------------------------------------------------------------------------
+def _json(data, status=200):
+    return web.json_response(data, status=status)
+
+async def page_index(request):
+    return web.FileResponse(os.path.join(STATIC, "watch.html"))
+
+async def api_cinemas(request):
+    return _json({"cinemas": [{"id": i, "name": n} for i, n in tb.LOCATIONS.items()]})
+
+async def api_movies(request):
+    """Films currently listed at a cinema — shortcuts for the form. The film
+    someone is waiting for is often NOT here yet, which is fine: the watch takes
+    a free-typed title too."""
+    try:
+        loc_id = int(request.query.get("loc", "0"))
+    except ValueError:
+        return _json({"movies": []})
+    try:
+        headers = await tb.get_valid_headers()
+        resp = await tb.safe_api_post(tb.http(), f"{tb.API_BASE}/get-showdate",
+                                      headers, {"location": loc_id})
+        titles = {}
+        for day in tb.api_list(resp):
+            for m in day.get("availableMovies", []):
+                if m.get("movie_title"):
+                    titles[m["movie_title"]] = True
+        return _json({"movies": sorted(titles)})
+    except Exception as e:
+        log.error(f"/api/movies failed: {e}")
+        return _json({"movies": []})
+
+async def api_watch(request):
+    ip = request.headers.get("X-Forwarded-For", request.remote or "?").split(",")[0].strip()
+    if not _rate_ok(ip):
+        return _json({"error": "Too many requests — wait a few minutes."}, 429)
+    try:
+        body = await request.json()
+    except Exception:
+        return _json({"error": "bad request"}, 400)
+
+    email = (body.get("email") or "").strip().lower()
+    if not EMAIL_RE.match(email):
+        return _json({"error": "That doesn't look like an email address."}, 400)
+    try:
+        loc_id = int(body["loc_id"])
+        if loc_id not in tb.LOCATIONS:
+            raise ValueError
+    except (KeyError, ValueError):
+        return _json({"error": "Pick a cinema."}, 400)
+    try:
+        seat_count = max(1, min(10, int(body.get("seat_count") or 2)))
+    except ValueError:
+        seat_count = 2
+
+    show_date = (body.get("show_date") or "").strip() or None
+    if show_date and not re.match(r"^\d{4}-\d{2}-\d{2}$", show_date):
+        return _json({"error": "Date must be YYYY-MM-DD."}, 400)
+    time_after = (body.get("time_after") or "").strip() or None
+    if time_after and not re.match(r"^\d{2}:\d{2}(:\d{2})?$", time_after):
+        return _json({"error": "Time must be HH:MM."}, 400)
+    if time_after and len(time_after) == 5:
+        time_after += ":00"
+    movie_label = (body.get("movie") or "").strip()[:80]
+
+    async with _lock:
+        rows = _prune(_load())
+        if len(rows) >= MAX_TOTAL_WATCHES:
+            return _json({"error": "The watch list is full right now."}, 503)
+        if sum(1 for w in rows if w["email"] == email) >= MAX_WATCHES_PER_EMAIL:
+            return _json({"error": "You already have the maximum number of watches."}, 429)
+
+        watch = {
+            "id": secrets.token_hex(6),
+            "email": email,
+            "confirmed": False,
+            "confirm_token": secrets.token_urlsafe(24),
+            "cancel_token": secrets.token_urlsafe(24),
+            "loc_id": loc_id,
+            "movie_keyword": movie_label.lower(),
+            "movie_label": movie_label,
+            "show_date": show_date,
+            "time_after": time_after,
+            "seat_count": seat_count,
+            "created": datetime.now().isoformat(timespec="seconds"),
+            "notified": False,
+        }
+        rows.append(watch)
+        _save(rows)
+
+    confirm = f"{BASE_URL}/confirm?token={watch['confirm_token']}"
+    await send_email(
+        email, "Confirm your Cineplex ticket watch",
+        f"You asked to be told when these tickets go on sale:\n\n"
+        f"  {_watch_summary(watch)}\n\n"
+        f"Confirm it by opening this link — the watch does nothing until you do:\n\n"
+        f"  {confirm}\n\n"
+        f"Didn't request this? Ignore this email and nothing happens.\n")
+    return _json({"ok": True,
+                  "message": "Check your email and click the confirmation link."})
+
+def _html_page(title, body):
+    return web.Response(content_type="text/html", text=(
+        f"<!doctype html><meta charset=utf-8>"
+        f"<meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<title>{html.escape(title)}</title>"
+        f"<style>body{{font:16px/1.6 system-ui,sans-serif;background:#0b0d12;"
+        f"color:#e7e9ee;display:grid;place-items:center;min-height:100vh;margin:0}}"
+        f".card{{max-width:34rem;padding:2.5rem;background:#151922;border-radius:16px;"
+        f"box-shadow:0 8px 40px #0006;margin:1rem}}h1{{margin:0 0 .5rem;font-size:1.4rem}}"
+        f"a{{color:#7cc4ff}}</style>"
+        f"<div class=card><h1>{html.escape(title)}</h1>{body}</div>"))
+
+async def page_confirm(request):
+    token = request.query.get("token", "")
+    async with _lock:
+        rows = _load()
+        for w in rows:
+            if w.get("confirm_token") == token:
+                if not w["confirmed"]:
+                    w["confirmed"] = True
+                    w["confirmed_at"] = datetime.now().isoformat(timespec="seconds")
+                    _save(rows)
+                cancel = f"{BASE_URL}/cancel?token={w['cancel_token']}"
+                return _html_page(
+                    "✅ Watch confirmed",
+                    f"<p>Watching for:</p><p><b>{html.escape(_watch_summary(w))}</b></p>"
+                    f"<p>You'll get an email the moment matching seats are on sale, "
+                    f"with a link to Cineplex where you log in and pay yourself.</p>"
+                    f"<p style='margin-top:2rem'><a href='{cancel}'>Cancel this watch</a></p>")
+    return _html_page("Link expired",
+                      "<p>That confirmation link is invalid or already used.</p>"
+                      f"<p><a href='{BASE_URL}/'>Create a new watch</a></p>")
+
+async def page_cancel(request):
+    token = request.query.get("token", "")
+    async with _lock:
+        rows = _load()
+        new = [w for w in rows if w.get("cancel_token") != token]
+        if len(new) != len(rows):
+            _save(new)
+            return _html_page("Watch cancelled",
+                              f"<p>Done — you won't hear from us about it.</p>"
+                              f"<p><a href='{BASE_URL}/'>Create another</a></p>")
+    return _html_page("Nothing to cancel",
+                      "<p>That link is invalid or the watch is already gone.</p>")
+
+# --------------------------------------------------------------------------
+# The poller
+# --------------------------------------------------------------------------
+def _matches(watch, movie_title, show_time):
+    """Does this movie (and showtime, if given) satisfy the watch?
+
+    show_time is None when we're only filtering by film — the showtimes aren't
+    known yet. The time constraint must be skipped then, not treated as "before
+    the cutoff", or every film gets rejected before its showtimes are even read.
+    """
+    if watch["movie_keyword"] and watch["movie_keyword"] not in (movie_title or "").lower():
+        return False
+    if show_time is not None and watch.get("time_after") and show_time < watch["time_after"]:
+        return False
+    return True
+
+async def poll_once():
+    """One sweep. Fetches each cinema/movie/date once and shares it across every
+    watch that needs it, so N people watching one show cost one read, not N."""
+    async with _lock:
+        watches = [w for w in _prune(_load())
+                   if w.get("confirmed") and not w.get("notified")]
+    if not watches:
+        return
+
+    headers = await tb.get_valid_headers()
+    if "authorization" not in (headers or {}):
+        log.error("no valid Cineplex session — is login.json current?")
+        return
+
+    client = tb.http()
+    schedule_cache: dict[int, list] = {}      # loc_id -> get-showdate
+    shows_cache: dict[tuple, list] = {}        # (loc,movie,date) -> get-shows
+    seat_budget = SEAT_LOOKUPS_PER_CYCLE
+    fired = []
+
+    for w in watches:
+        loc = w["loc_id"]
+        if loc not in schedule_cache:
+            resp = await tb.safe_api_post(client, f"{tb.API_BASE}/get-showdate",
+                                          headers, {"location": loc})
+            schedule_cache[loc] = tb.api_list(resp)
+        days = schedule_cache[loc]
+        if w.get("show_date"):
+            days = [d for d in days if d.get("showDate") == w["show_date"]]
+        if not days:
+            continue    # date not published yet — keep waiting, quietly
+
+        hit = None
+        for day in days:
+            sd = day.get("showDate")
+            movies = [m for m in day.get("availableMovies", [])
+                      if _matches(w, m.get("movie_title"), None)]
+            for mv in movies:
+                key = (loc, mv["movie_id"], sd)
+                if key not in shows_cache:
+                    sh = await tb.safe_api_post(client, f"{tb.API_BASE}/get-shows",
+                                                headers, {"location": loc,
+                                                          "movieId": mv["movie_id"],
+                                                          "showDate": sd})
+                    shows_cache[key] = tb.api_list(sh)
+                for screen in shows_cache[key]:
+                    for st in screen.get("showTimes", []):
+                        if not st.get("programId"):
+                            continue
+                        if not _matches(w, mv.get("movie_title"), st.get("showTime")):
+                            continue
+                        if seat_budget <= 0:
+                            break
+                        seat_budget -= 1
+                        seat_resp = await tb.safe_api_post(
+                            client, f"{tb.API_BASE}/get-seat", headers,
+                            {"location": loc, "programId": st["programId"]})
+                        await asyncio.sleep(tb.SEAT_LOOKUP_DELAY)
+                        seat_json = tb.api_dict(seat_resp)
+                        if not seat_json.get("seatTypes"):
+                            continue
+                        _, block = tb.score_best_block(seat_json, w["seat_count"])
+                        if block:
+                            hit = (mv, screen, st, sd, block)
+                            break
+                    if hit:
+                        break
+                if hit:
+                    break
+            if hit:
+                break
+
+        if hit:
+            fired.append((w, hit))
+
+    for w, (mv, screen, st, sd, block) in fired:
+        show_time = tb.format_time(st["showTime"])
+        summary = (f"{mv['movie_title']}\n"
+                   f"  Cinema : {tb.LOCATIONS.get(w['loc_id'])}\n"
+                   f"  Hall   : {screen.get('screenTitle')} ({screen.get('screenTypeName')})\n"
+                   f"  Date   : {tb.pretty_date(sd)} at {show_time}\n"
+                   f"  Seats  : {w['seat_count']} available now "
+                   f"(e.g. {', '.join(block)})")
+        cancel = f"{BASE_URL}/cancel?token={w['cancel_token']}"
+        await send_email(
+            w["email"], f"🎟️ Tickets are live — {mv['movie_title']}",
+            f"The tickets you were watching for are on sale:\n\n{summary}\n\n"
+            f"Book them on Cineplex now — log in with YOUR account and pay:\n\n"
+            f"  {CINEPLEX_URL}\n\n"
+            f"Seats sell fast and this site doesn't hold them, so go now.\n\n"
+            f"— you'll get no more emails for this watch.\n"
+            f"Cancel any remaining watches: {cancel}\n")
+        async with _lock:
+            rows = _load()
+            for r in rows:
+                if r["id"] == w["id"]:
+                    r["notified"] = True
+                    r["notified_at"] = datetime.now().isoformat(timespec="seconds")
+            _save(rows)
+        log.info(f"notified {w['email']} — {mv['movie_title']} {tb.pretty_date(sd)}")
+
+    if fired:
+        log.info(f"sweep: notified {len(fired)}, {len(watches)} active watch(es)")
+
+async def poller():
+    log.info(f"poller running every {POLL_INTERVAL}s")
+    while True:
+        try:
+            await poll_once()
+        except Exception as e:
+            log.error(f"poll cycle failed: {e}")
+        await asyncio.sleep(POLL_INTERVAL)
+
+# --------------------------------------------------------------------------
+def build_app():
+    app = web.Application()
+    app.router.add_get("/", page_index)
+    app.router.add_get("/confirm", page_confirm)
+    app.router.add_get("/cancel", page_cancel)
+    app.router.add_get("/api/cinemas", api_cinemas)
+    app.router.add_get("/api/movies", api_movies)
+    app.router.add_post("/api/watch", api_watch)
+    app.router.add_static("/static/", STATIC)
+    return app
+
+async def _main():
+    app = build_app()
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, HOST, PORT)
+    await site.start()
+    log.info(f"🎟️  Public watch site on http://{HOST}:{PORT}  (links use {BASE_URL})")
+    if DRY_RUN:
+        log.warning("DRY RUN — emails are logged, not sent.")
+    asyncio.create_task(poller())
+    while True:
+        await asyncio.sleep(3600)
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(_main())
+    except KeyboardInterrupt:
+        pass

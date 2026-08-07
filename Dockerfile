@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
  && playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
 
-COPY telegram_bot.py dashboard.py voice.py ./
+COPY telegram_bot.py dashboard.py voice.py public_watch.py ./
 COPY static/ ./static/
 
 # faster-whisper is in requirements for the desktop build; the voice assistant
