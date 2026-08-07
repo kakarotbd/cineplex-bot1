@@ -6,17 +6,17 @@
     <key>Label</key>
     <string>com.erfanul.cineplex-tunnel</string>
 
-    <!-- Cloudflare quick tunnel exposing the watch site publicly. The URL is
-         random and changes whenever this restarts (a stable URL needs a domain
-         + named tunnel). The current URL is always in tunnel.log — the site
-         builds its own links from the incoming host, so a URL change needs no
-         reconfiguration. -->
+    <!-- ngrok with the account's free STATIC domain — the public URL is
+         permanent across restarts (unlike a cloudflared quick tunnel, whose
+         URL changed every time). The authtoken lives in ngrok's own config
+         (~/Library/Application Support/ngrok/ngrok.yml), added via
+         `ngrok config add-authtoken`, so it isn't stored here. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/bin/cloudflared</string>
-        <string>tunnel</string>
-        <string>--url</string>
-        <string>http://localhost:8080</string>
+        <string>/opt/homebrew/bin/ngrok</string>
+        <string>http</string>
+        <string>8080</string>
+        <string>--log=stdout</string>
     </array>
 
     <key>RunAtLoad</key>

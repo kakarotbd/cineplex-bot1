@@ -155,6 +155,17 @@
 
 <script>
 const $ = id => document.getElementById(id);
+
+/* ngrok's free tier shows a browser-warning interstitial and returns it in
+   place of our JSON unless this header is present. Add it to every request so
+   API calls always get through; the page itself shows the warning once per
+   browser (click "Visit Site"), then a cookie skips it. */
+const _origFetch = window.fetch.bind(window);
+window.fetch = (u, opt = {}) => {
+  opt.headers = Object.assign({ 'ngrok-skip-browser-warning': 'true' }, opt.headers || {});
+  return _origFetch(u, opt);
+};
+
 const j = async u => (await fetch(u)).json();
 
 /* Owner mode: open the site with ?key=SECRET once and it's remembered on this
