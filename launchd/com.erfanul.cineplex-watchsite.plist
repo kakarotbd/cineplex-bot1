@@ -26,7 +26,9 @@
         <key>PUBLIC_WATCH_PORT</key>
         <string>8080</string>
         <key>BOOK_KEY</key>
-        <string>PUT-A-SECRET-HERE-OR-LEAVE-BLANK-TO-DISABLE</string>
+        <string>PUT-A-SECRET-HERE</string>
+        <key>ADMIN_PASSWORD</key>
+        <string>CHOOSE-AN-ADMIN-PASSWORD</string>
     </dict>
 
     <key>RunAtLoad</key>

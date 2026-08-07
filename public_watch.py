@@ -356,6 +356,20 @@ DASHBOARD_BOOK_URL = os.environ.get("BOOK_ENDPOINT",
 # the public gets the Cineplex hand-off instead. This keeps an automated
 # booking endpoint off the open internet.
 BOOK_KEY = os.environ.get("BOOK_KEY", "")
+# Admins log in with this password and get booking unlocked for their browser.
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+
+async def api_admin_login(request):
+    """Exchange the admin password for the booking key. On success the browser
+    stores the key and 'Book & pay' turns on; the password itself is never
+    stored client-side."""
+    try:
+        body = await request.json()
+    except Exception:
+        return _json({"error": "bad request"}, 400)
+    if ADMIN_PASSWORD and body.get("password") == ADMIN_PASSWORD:
+        return _json({"ok": True, "key": BOOK_KEY})
+    return _json({"ok": False, "error": "Wrong password."}, 401)
 
 async def api_book(request):
     """Reserve the picked seats and hand back the payment-gateway URL.
@@ -673,6 +687,7 @@ def build_app():
     app.router.add_get("/api/seats", api_seats)
     app.router.add_get("/api/seatmap", api_seatmap)
     app.router.add_post("/api/watch", api_watch)
+    app.router.add_post("/api/admin-login", api_admin_login)
     app.router.add_post("/api/book", api_book)
     app.router.add_static("/static/", STATIC)
     return app

@@ -67,7 +67,10 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="brand">✦ STAR CINEPLEX</div>
+  <div class="brand" style="display:flex;justify-content:space-between;align-items:center">
+    <span>✦ STAR CINEPLEX</span>
+    <span id="admin" style="font-size:.75rem;cursor:pointer;color:var(--muted)">🔒 Admin</span>
+  </div>
   <h1>Seats &amp; ticket watch</h1>
   <p class="sub">Check live seat availability, or get an email the moment a
     future show goes on sale — you book on Cineplex with your own account.</p>
@@ -133,6 +136,36 @@ const j = async u => (await fetch(u)).json();
 const _params = new URLSearchParams(location.search);
 if(_params.get('key')){ localStorage.setItem('bookKey', _params.get('key')); }
 window._bookKey = localStorage.getItem('bookKey') || '';
+
+/* Admin login: password -> booking key, stored on this device. */
+function paintAdmin(){
+  const a=document.getElementById('admin');
+  if(!a) return;
+  if(window._bookKey){ a.textContent='🔓 Admin ✓ (log out)'; a.style.color='var(--ok)'; }
+  else{ a.textContent='🔒 Admin'; a.style.color='var(--muted)'; }
+}
+async function adminClick(){
+  if(window._bookKey){                       // logged in -> log out
+    if(confirm('Log out of admin (disable booking on this device)?')){
+      localStorage.removeItem('bookKey'); window._bookKey='';
+      paintAdmin(); if(typeof renderSelbar==='function') renderSelbar();
+    }
+    return;
+  }
+  const pw=prompt('Admin password:'); if(!pw) return;
+  try{
+    const r=await fetch('/api/admin-login',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({password:pw})});
+    const d=await r.json();
+    if(r.ok && d.ok && d.key){
+      localStorage.setItem('bookKey', d.key); window._bookKey=d.key;
+      paintAdmin(); if(typeof renderSelbar==='function') renderSelbar();
+      alert('✅ Admin mode on — booking is unlocked on this device.');
+    }else{ alert('❌ '+(d.error||'Login failed.')); }
+  }catch(e){ alert('Network error.'); }
+}
+document.getElementById('admin').onclick = adminClick;
+paintAdmin();
 
 /* ---- tabs ---- */
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
