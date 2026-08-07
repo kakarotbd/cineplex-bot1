@@ -242,7 +242,11 @@ async def api_book_guest(request):
                                {"location": loc, "programId": program})
     seat_json = tb.api_dict(r)
 
-    logger.info(f"🎟️ GUEST booking {seats} @ {body.get('movie')} "
+    # Book on the owner's Cineplex account. Guest checkout would work too, but
+    # its purchase page needs a name + phone form filled; the account has those
+    # on file, so it goes straight to payment. (Browsing still uses a guest
+    # session — only booking uses the account.)
+    logger.info(f"🎟️ Account booking {seats} @ {body.get('movie')} "
                 f"{body.get('date')} {body.get('time')}")
     url = await tb.run_checkout(
         loc_id=loc,
@@ -253,7 +257,7 @@ async def api_book_guest(request):
         selected_seat_titles=seats,
         seat_json=seat_json,
         allow_any_block=False,   # book exactly what the visitor picked, or fail
-        guest=True,
+        guest=False,
     )
     if url:
         return _json({"ok": True, "payment_url": url, "seats": seats})

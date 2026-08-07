@@ -1426,23 +1426,25 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
 
             if guest:
                 await do_guest_login()
-                # Pre-select the cinema in localStorage so the app loads with it
-                # already chosen — skipping Cineplex's flaky location dropdown,
-                # exactly how the saved-account session avoids it.
-                try:
-                    lheaders = read_published_session() or await get_valid_headers()
-                    lr = await safe_api_post(http(), f"{API_BASE}/get-location", lheaders, {})
-                    locobj = next((x for x in api_list(lr) if x.get("id") == loc_id), None)
-                    if locobj:
-                        ticket = json.dumps({"locationDetail": locobj,
-                                             "locationId": loc_id, "showDate": show_date})
-                        await page.evaluate("t => localStorage.setItem('ticketData', t)", ticket)
-                        await page.goto("https://ticket.cineplexbd.com/home",
-                                        wait_until="domcontentloaded")
-                        await page.wait_for_timeout(2500)
-                        logger.info(f"guest: pre-selected {locobj.get('locationTitle')}")
-                except Exception as e:
-                    logger.warning(f"guest location preseed failed: {e}")
+
+            # Pre-select the cinema in localStorage so the app loads with it
+            # already chosen — skipping Cineplex's flaky location dropdown. Runs
+            # for both flows: it's what lets any cinema (not just the saved
+            # one) go through reliably.
+            try:
+                lheaders = await get_valid_headers() or read_published_session()
+                lr = await safe_api_post(http(), f"{API_BASE}/get-location", lheaders, {})
+                locobj = next((x for x in api_list(lr) if x.get("id") == loc_id), None)
+                if locobj:
+                    ticket = json.dumps({"locationDetail": locobj,
+                                         "locationId": loc_id, "showDate": show_date})
+                    await page.evaluate("t => localStorage.setItem('ticketData', t)", ticket)
+                    await page.goto("https://ticket.cineplexbd.com/home",
+                                    wait_until="domcontentloaded")
+                    await page.wait_for_timeout(2500)
+                    logger.info(f"pre-selected {locobj.get('locationTitle')}")
+            except Exception as e:
+                logger.warning(f"location preseed failed: {e}")
 
             await page.locator(".theater_location").wait_for(state="visible", timeout=30000)
 
@@ -1778,9 +1780,26 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
                 else:
                     body = ""
                     try:
-                        body = (await page.locator("body").inner_text())[:300].replace("\n", " ")
+                        body = (await page.locator("body").inner_text())[:600].replace("\n", " ")
                     except Exception:
                         pass
+                    # Detailed diagnostics: what does the guest see after clicking
+                    # Purchase Ticket? (buttons, inputs, any toast/error).
+                    try:
+                        btns = await page.eval_on_selector_all(
+                            "button, a.btn, .btn", "els=>els.map(e=>(e.innerText||'').trim()).filter(Boolean).slice(0,20)")
+                        inputs = await page.eval_on_selector_all(
+                            "input, select", "els=>els.map(e=>e.name||e.type||e.placeholder||'?').slice(0,20)")
+                        toast = await page.eval_on_selector_all(
+                            ".toast, .alert, .swal2-title, .swal2-html-container, [class*=error], [class*=modal]",
+                            "els=>els.map(e=>(e.innerText||'').trim()).filter(Boolean).slice(0,8)")
+                        logger.error(f"GUEST purchase stuck. URL={page.url}")
+                        logger.error(f"  buttons={btns}")
+                        logger.error(f"  inputs={inputs}")
+                        logger.error(f"  toast/modal={toast}")
+                        logger.error(f"  bodytext={body}")
+                    except Exception as ee:
+                        logger.error(f"diag failed: {ee}")
                     logger.error(f"Timeout waiting for SSLCommerz. URL={page.url} | page={body}")
                     await update_status(
                         f"{BRAND}\n{RULE}\n\n⌛ *Payment page didn't load in time*\n\n"
