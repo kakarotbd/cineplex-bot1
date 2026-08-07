@@ -47,10 +47,20 @@ WAKE_WINDOW = 3.0          # seconds recorded while listening for the wake word
 CMD_WINDOW = 5.0          # seconds recorded for the command after waking
 OWNER = os.environ.get("JARVIS_OWNER", "sir")
 
-# Optional LLM brain. GPT (the token the user offered) or Claude — whichever key
-# is set. Without one, JARVIS sticks to its built-in skills.
-OPENAI_KEY = os.environ.get("OPENAI_API_KEY", "")
-ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+# Optional LLM brain — Gemini, GPT, or Claude, whichever key is set. Read from
+# the environment or the parent project's config.py, so it persists without
+# re-exporting each run. Without a key, JARVIS sticks to its built-in skills.
+try:
+    import config as _cfg
+except Exception:
+    _cfg = None
+
+def _key(name):
+    return os.environ.get(name) or (getattr(_cfg, name, "") if _cfg else "")
+
+GEMINI_KEY = _key("GEMINI_API_KEY")
+OPENAI_KEY = _key("OPENAI_API_KEY")
+ANTHROPIC_KEY = _key("ANTHROPIC_API_KEY")
 
 SITES = {
     "youtube": "https://youtube.com", "google": "https://google.com",
@@ -228,6 +238,19 @@ async def sk_llm(cmd):
     sysmsg = ("You are JARVIS, a concise, witty British AI assistant. "
               "Answer in at most three spoken sentences.")
     try:
+        if GEMINI_KEY:
+            async with httpx.AsyncClient(timeout=40) as c:
+                r = await c.post(
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    "gemini-flash-latest:generateContent",
+                    headers={"x-goog-api-key": GEMINI_KEY},
+                    json={"systemInstruction": {"parts": [{"text": sysmsg}]},
+                          "contents": [{"parts": [{"text": cmd}]}],
+                          # flash-latest reasons internally before answering, so
+                          # give a generous budget or the visible reply comes back
+                          # empty/truncated.
+                          "generationConfig": {"maxOutputTokens": 1200}})
+                return r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
         if OPENAI_KEY:
             async with httpx.AsyncClient(timeout=40) as c:
                 r = await c.post("https://api.openai.com/v1/chat/completions",
@@ -248,8 +271,8 @@ async def sk_llm(cmd):
                 return r.json()["content"][0]["text"].strip()
     except Exception as e:
         print("llm error:", e)
-    return ("I don't have that skill yet. Give me an OpenAI or Anthropic API "
-            "key and I can answer anything.")
+    return ("I don't have that skill yet. Give me a Gemini, OpenAI, or Anthropic "
+            "API key and I can answer anything.")
 
 
 # (matcher keywords, handler). First match wins; order matters.
