@@ -68,8 +68,9 @@ doesn't touch Telegram.
 
 Free for **12 months**, then it starts charging — set a calendar reminder.
 Closest free region to Cineplex, so it's the pick if you want the watch site
-(or later, booking) near Bangladesh. Same **1 GB RAM** as the others, so the
-two rules still hold: **watch site only** here, and **add swap**.
+(or later, booking) near Bangladesh. The free instance is **`t3.micro`** or
+`t2.micro` depending on your account — both have **1 GB RAM**, so the two rules
+still hold: **watch site only** here, and **add swap**.
 
 **Launch the instance** — EC2 → Launch instance, with the region selector
 top-right set to **Asia Pacific (Singapore) `ap-southeast-1`** (or Mumbai
@@ -78,7 +79,7 @@ top-right set to **Asia Pacific (Singapore) `ap-southeast-1`** (or Mumbai
 | Setting | Value |
 | --- | --- |
 | AMI | **Ubuntu Server 24.04 LTS** |
-| Instance type | **`t2.micro`** (Free tier eligible) |
+| Instance type | whichever says **Free tier eligible** — **`t3.micro`** or `t2.micro` (both 1 GB RAM) |
 | Key pair | create one, **download the `.pem`** |
 | Storage | 30 GB gp3 (free allowance) |
 | Security group | allow **SSH 22** (your IP) and **TCP 8080** (0.0.0.0/0) |
