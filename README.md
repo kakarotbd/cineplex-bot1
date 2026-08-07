@@ -104,6 +104,23 @@ python public_watch.py          # serves on :8080
 PUBLIC_WATCH_DRYRUN=1 python public_watch.py    # log emails instead of sending
 ```
 
+**It must run on a home connection, not a cloud server.** Cineplex is behind
+Cloudflare, which blocks datacenter IPs — every cloud VM (AWS/GCP/Oracle) gets a
+challenge and can't read the API at all (confirmed: the API itself returns
+`cf-mitigated: challenge` to a cloud box). Only a residential IP gets through.
+So the site runs on the Mac (or a home device) and is exposed with a tunnel:
+
+```sh
+cloudflared tunnel --url http://localhost:8080     # gives a public https URL
+```
+
+The site never launches its own browser — it reads the Cineplex session the
+**bot** publishes to `session_headers.json`, so only one process ever drives
+Chromium (two Playwrights on one machine exhaust its process slots). The bot
+must be running for the site to have a session to use. Confirm/cancel links are
+built from the incoming request host, so a changing tunnel URL needs no
+reconfiguration. The `launchd/` folder has agents for both the site and tunnel.
+
 ## Commands
 
 | Command | |

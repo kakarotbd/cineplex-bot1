@@ -315,8 +315,24 @@ async def get_valid_headers(force_refresh=False):
 
     logger.info("Fetching fresh API tokens from hidden browser...")
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        context = await browser.new_context(storage_state="login.json")
+        # These flags keep headless Chromium from dying with "GPU process isn't
+        # usable" on constrained machines (a strained laptop, a 1 GB VM, a Pi)
+        # and are the standard set for headless/containerised runs.
+        browser = await p.chromium.launch(headless=True, args=[
+            "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
+            "--disable-software-rasterizer"])
+        # Restore only Cineplex origins from the saved session. login.json also
+        # captures a www.google.com origin (reCAPTCHA localStorage); restoring it
+        # makes Playwright navigate to google.com to set that storage, and when
+        # that navigation is refused the whole context creation fails with
+        # ERR_ABORTED. We never need google's storage, so drop it.
+        try:
+            _ss = json.load(open("login.json"))
+            _ss["origins"] = [o for o in _ss.get("origins", [])
+                              if "cineplexbd.com" in (o.get("origin") or "")]
+            context = await browser.new_context(storage_state=_ss)
+        except Exception:
+            context = await browser.new_context(storage_state="login.json")
         page = await context.new_page()
         
         captured = {}
@@ -366,8 +382,35 @@ async def get_valid_headers(force_refresh=False):
         logger.error("❌ CRITICAL: Could not find 'authorization' token! Your login.json session has expired. Please run playwright codegen again.")
     else:
         logger.info("✅ Successfully acquired fresh API tokens.")
-        
+        publish_session(CACHED_HEADERS)
+
     return CACHED_HEADERS
+
+# The bot is the only process that should ever drive a browser — two Playwright
+# instances on one machine exhaust its process slots. So the bot publishes the
+# session it holds to a file, and side-processes (the public watch site) read
+# it instead of launching their own browser.
+SESSION_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "session_headers.json")
+
+def publish_session(headers):
+    if not headers or "authorization" not in headers:
+        return
+    try:
+        tmp = SESSION_CACHE_PATH + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump({"headers": headers, "at": time.time()}, fh)
+        os.replace(tmp, SESSION_CACHE_PATH)
+    except Exception as e:
+        logger.warning(f"could not publish session: {e}")
+
+def read_published_session():
+    """Latest session the bot published, or {} if none/unreadable."""
+    try:
+        with open(SESSION_CACHE_PATH) as fh:
+            return (json.load(fh).get("headers")) or {}
+    except Exception:
+        return {}
 
 async def safe_api_post(client, url, headers, json_data):
     try:

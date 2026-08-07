@@ -4,6 +4,10 @@ config.py
 config.py.save
 # Playwright storage state: live session cookies
 login.json
+login.json.bak
+login.json.*
+# the live Cineplex auth token the bot publishes for the watch site
+session_headers.json
 # old config notes; they contain tokens
 *.rtf
 

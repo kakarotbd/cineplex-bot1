@@ -47,6 +47,17 @@ logging.basicConfig(format="%(asctime)s [%(levelname)s] %(message)s",
                     level=logging.INFO)
 log = logging.getLogger("PublicWatch")
 
+
+async def session_headers():
+    """Reuse the session the bot publishes; never launch our own browser.
+
+    Reading Cineplex needs a real browser to mint the token, and running a
+    second Playwright alongside the bot exhausts the machine's process slots.
+    So the bot (which is always running here) owns the browser and writes its
+    session to a file; we just read it. Empty until the bot has published one.
+    """
+    return tb.read_published_session()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WATCHES_PATH = os.path.join(HERE, "watches.json")
 STATIC = os.path.join(HERE, "static")
@@ -56,6 +67,16 @@ HOST = os.environ.get("PUBLIC_WATCH_HOST", "0.0.0.0")   # this one is meant to b
 # Where confirm / cancel links point. Set to your server's public URL in prod.
 BASE_URL = os.environ.get("PUBLIC_BASE_URL", f"http://localhost:{PORT}").rstrip("/")
 CINEPLEX_URL = getattr(config, "BASE_URL", "https://ticket.cineplexbd.com/home")
+
+def base_url(request):
+    """The public origin as the visitor reached us — so confirm/cancel links
+    are correct behind whatever tunnel or hostname is in front, with no config
+    to keep in sync. Cloudflare sets X-Forwarded-Proto/Host."""
+    host = request.headers.get("X-Forwarded-Host") or request.host
+    proto = request.headers.get("X-Forwarded-Proto") or ("https" if request.secure else "http")
+    if host:
+        return f"{proto}://{host}"
+    return BASE_URL
 
 POLL_INTERVAL = int(os.environ.get("PUBLIC_POLL_INTERVAL", "180"))
 SEAT_LOOKUPS_PER_CYCLE = 80          # ceiling on /get-seat calls per cycle
@@ -171,7 +192,7 @@ async def api_movies(request):
     except ValueError:
         return _json({"movies": []})
     try:
-        headers = await tb.get_valid_headers()
+        headers = await session_headers()
         resp = await tb.safe_api_post(tb.http(), f"{tb.API_BASE}/get-showdate",
                                       headers, {"location": loc_id})
         titles = {}
@@ -238,11 +259,15 @@ async def api_watch(request):
             "seat_count": seat_count,
             "created": datetime.now().isoformat(timespec="seconds"),
             "notified": False,
+            # Remember the origin this watch was created under, so the later
+            # "tickets are live" email (sent from the poller, which has no
+            # request) links back correctly even if the tunnel URL has changed.
+            "base": base_url(request),
         }
         rows.append(watch)
         _save(rows)
 
-    confirm = f"{BASE_URL}/confirm?token={watch['confirm_token']}"
+    confirm = f"{watch['base']}/confirm?token={watch['confirm_token']}"
     await send_email(
         email, "Confirm your Cineplex ticket watch",
         f"You asked to be told when these tickets go on sale:\n\n"
@@ -275,7 +300,7 @@ async def page_confirm(request):
                     w["confirmed"] = True
                     w["confirmed_at"] = datetime.now().isoformat(timespec="seconds")
                     _save(rows)
-                cancel = f"{BASE_URL}/cancel?token={w['cancel_token']}"
+                cancel = f"{base_url(request)}/cancel?token={w['cancel_token']}"
                 return _html_page(
                     "✅ Watch confirmed",
                     f"<p>Watching for:</p><p><b>{html.escape(_watch_summary(w))}</b></p>"
@@ -284,7 +309,7 @@ async def page_confirm(request):
                     f"<p style='margin-top:2rem'><a href='{cancel}'>Cancel this watch</a></p>")
     return _html_page("Link expired",
                       "<p>That confirmation link is invalid or already used.</p>"
-                      f"<p><a href='{BASE_URL}/'>Create a new watch</a></p>")
+                      f"<p><a href='{base_url(request)}/'>Create a new watch</a></p>")
 
 async def page_cancel(request):
     token = request.query.get("token", "")
@@ -295,7 +320,7 @@ async def page_cancel(request):
             _save(new)
             return _html_page("Watch cancelled",
                               f"<p>Done — you won't hear from us about it.</p>"
-                              f"<p><a href='{BASE_URL}/'>Create another</a></p>")
+                              f"<p><a href='{base_url(request)}/'>Create another</a></p>")
     return _html_page("Nothing to cancel",
                       "<p>That link is invalid or the watch is already gone.</p>")
 
@@ -324,7 +349,7 @@ async def poll_once():
     if not watches:
         return
 
-    headers = await tb.get_valid_headers()
+    headers = await session_headers()
     if "authorization" not in (headers or {}):
         log.error("no valid Cineplex session — is login.json current?")
         return
@@ -398,7 +423,7 @@ async def poll_once():
                    f"  Date   : {tb.pretty_date(sd)} at {show_time}\n"
                    f"  Seats  : {w['seat_count']} available now "
                    f"(e.g. {', '.join(block)})")
-        cancel = f"{BASE_URL}/cancel?token={w['cancel_token']}"
+        cancel = f"{w.get('base') or BASE_URL}/cancel?token={w['cancel_token']}"
         await send_email(
             w["email"], f"🎟️ Tickets are live — {mv['movie_title']}",
             f"The tickets you were watching for are on sale:\n\n{summary}\n\n"

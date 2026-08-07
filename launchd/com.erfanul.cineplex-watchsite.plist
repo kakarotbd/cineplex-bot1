@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.erfanul.cineplex-watchsite</string>
+
+    <!-- The public watch site. It reads the Cineplex session the bot publishes
+         (session_headers.json) and never launches its own browser, so only the
+         bot ever drives Chromium. Bound to loopback; the tunnel fronts it. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>cd /Users/YOURNAME/cineplex-bot &amp;&amp; [ -f watchsite.log ] &amp;&amp; [ $(wc -c &lt; watchsite.log) -gt 5000000 ] &amp;&amp; mv -f watchsite.log watchsite.log.1; exec ./venv/bin/python -u public_watch.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/YOURNAME/cineplex-bot</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PUBLIC_WATCH_HOST</key>
+        <string>127.0.0.1</string>
+        <key>PUBLIC_WATCH_PORT</key>
+        <string>8080</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/YOURNAME/cineplex-bot/watchsite.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOURNAME/cineplex-bot/watchsite.log</string>
+</dict>
+</plist>
