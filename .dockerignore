@@ -1,0 +1,17 @@
+# Keep credentials out of the image — they are mounted at run time instead.
+config.py
+login.json
+*.rtf
+
+venv/
+__pycache__/
+*.py[cod]
+*.log
+*.log.*
+.git/
+.github/
+nsu_result_cache/
+voice_samples/
+voice_profile.json
+.DS_Store
+launchd/

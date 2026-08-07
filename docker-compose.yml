@@ -1,0 +1,33 @@
+services:
+  bot:
+    build: .
+    container_name: cineplex-bot
+    # Replaces launchd's KeepAlive: bring it back on crash and on host reboot.
+    restart: unless-stopped
+
+    volumes:
+      # Secrets and session, mounted rather than baked into the image so the
+      # image itself stays free of credentials and login.json can be replaced
+      # without a rebuild when the session expires.
+      - ./config.py:/app/config.py:ro
+      - ./login.json:/app/login.json:ro
+      # State that must outlive the container.
+      - ./data:/app/data
+      - ./orders.json:/app/orders.json
+      - ./heartbeat.json:/app/heartbeat.json
+
+    environment:
+      - TZ=Asia/Dhaka
+      # The dashboard has no auth. Leave this on loopback and reach it with
+      #     ssh -L 8808:localhost:8808 ubuntu@<your-server>
+      # then open http://localhost:8808 on your own machine.
+      - DASHBOARD_HOST=127.0.0.1
+
+    # Deliberately NO `ports:` mapping. Publishing 8808 would put an
+    # unauthenticated control panel with /api/book on the public internet.
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"     # the bot is chatty; don't fill a free tier's disk
+        max-file: "3"

@@ -21,6 +21,7 @@ Serves:
 import asyncio
 import json
 import logging
+import os
 import re
 from datetime import datetime
 
@@ -568,8 +569,19 @@ def build_app():
 async def start_dashboard(port=DASHBOARD_PORT):
     runner = web.AppRunner(build_app())
     await runner.setup()
-    # 0.0.0.0 so the phone on the same wifi can reach it too.
-    site = web.TCPSite(runner, "0.0.0.0", port)
+
+    # This panel has no authentication and its routes include /api/book,
+    # /api/orders and /api/command — enough to spend money and rearm watches.
+    # On a home network 0.0.0.0 is a convenience (the phone can reach it); on a
+    # cloud VM with a public IP it is an open control panel for anyone who
+    # scans the port. So bind loopback unless explicitly told otherwise, and
+    # reach it remotely over an SSH tunnel:
+    #     ssh -L 8808:localhost:8808 user@your-server
+    host = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
+    site = web.TCPSite(runner, host, port)
     await site.start()
-    logger.info(f"🖥️  Dashboard on http://localhost:{port}")
+    if host not in ("127.0.0.1", "localhost"):
+        logger.warning(f"⚠️  Dashboard bound to {host} — it has NO auth. Only do "
+                       "this on a trusted network.")
+    logger.info(f"🖥️  Dashboard on http://localhost:{port} (bound {host})")
     return runner

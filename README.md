@@ -129,7 +129,20 @@ For voice, also `brew install ffmpeg`.
 ./venv/bin/python -u telegram_bot.py
 ```
 
-### Run it permanently
+### Run it on a server
+
+A laptop that sleeps misses ticket drops. [`DEPLOY.md`](DEPLOY.md) walks through
+putting it on a free Oracle Cloud VM with Docker — including the two things
+hosting doesn't solve (`login.json` expires, and iMessage/alarm are macOS-only).
+
+```sh
+docker compose up -d --build
+```
+
+The dashboard binds to loopback and no port is published, because it has no
+authentication and can book tickets. Reach it over an SSH tunnel.
+
+### Run it permanently (on the Mac)
 
 ```sh
 cp launchd/*.plist ~/Library/LaunchAgents/

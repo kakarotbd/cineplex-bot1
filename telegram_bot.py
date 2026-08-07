@@ -1856,7 +1856,7 @@ async def _alarm_loop(spoken_text, seconds):
 
 async def _phone_loop(text, pings, gap):
     for i in range(pings):
-        await send_imessage(f"{text}\n\n🔔 alert {i + 1}/{pings}")
+        await send_alert(f"{text}\n\n🔔 alert {i + 1}/{pings}")
         if i < pings - 1:
             await asyncio.sleep(gap)
 
@@ -1886,13 +1886,10 @@ async def stop_alarm():
     await _run("osascript", "-e", "set volume output volume 40")
 
 
-async def send_imessage(message):
+async def _send_imessage(message):
+    """iMessage via the Messages app. macOS only, by definition."""
     target = getattr(config, "IMESSAGE_TARGET", None)
-    if not target:
-        logger.warning("No IMESSAGE_TARGET in config.py — skipping iMessage alert.")
-        return False
-    if sys.platform != "darwin":
-        logger.warning("iMessage alerts need macOS — skipping.")
+    if not target or sys.platform != "darwin":
         return False
 
     apple_script = (
@@ -1902,7 +1899,6 @@ async def send_imessage(message):
         f"    send {applescript_string(message)} to buddy targetBuddy of targetService\n"
         "end tell"
     )
-
     try:
         proc = await asyncio.create_subprocess_exec(
             "osascript", "-e", apple_script,
@@ -1916,6 +1912,76 @@ async def send_imessage(message):
         logger.error(f"❌ iMessage failed: {stderr.decode().strip()}")
     except Exception as e:
         logger.error(f"❌ iMessage exception: {e}")
+    return False
+
+
+async def _send_telegram(message):
+    """Push straight to the chat, without going through the Application."""
+    chat = getattr(config, "CHAT_ID", None)
+    token = getattr(config, "BOT_TOKEN", None)
+    if not (chat and token):
+        return False
+    try:
+        r = await http().post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat, "text": message[:4000],
+                  "disable_web_page_preview": False},
+            timeout=20.0)
+        if r.status_code == 200:
+            logger.info("💬 Telegram alert delivered.")
+            return True
+        logger.error(f"❌ Telegram alert failed: HTTP {r.status_code}")
+    except Exception as e:
+        logger.error(f"❌ Telegram alert exception: {e}")
+    return False
+
+
+async def _send_email(message):
+    """Last resort. Blocking smtplib, so it runs off the event loop."""
+    to = getattr(config, "EMAIL_RECEIVER", None)
+    frm = getattr(config, "EMAIL_SENDER", None)
+    pw = getattr(config, "EMAIL_APP_PASSWORD", None)
+    if not (to and frm and pw):
+        return False
+
+    def _blocking():
+        import smtplib
+        from email.message import EmailMessage
+        m = EmailMessage()
+        m["Subject"] = message.strip().split("\n")[0][:120] or "Cineplex alert"
+        m["From"], m["To"] = frm, to
+        m.set_content(message)
+        with smtplib.SMTP_SSL(getattr(config, "SMTP_HOST", "smtp.gmail.com"),
+                              int(getattr(config, "SMTP_PORT", 465)),
+                              timeout=30) as s:
+            s.login(frm, pw)
+            s.send_message(m)
+
+    try:
+        await asyncio.to_thread(_blocking)
+        logger.info(f"📧 Email alert delivered to {to}.")
+        return True
+    except Exception as e:
+        logger.error(f"❌ Email alert failed: {e}")
+        return False
+
+
+async def send_alert(message):
+    """Get `message` to the user by whatever channel is available.
+
+    Every alert in this bot funnels through here. It used to be iMessage only,
+    which was fine on a Mac and silently useless anywhere else — on a Linux
+    host the bot would find your seats and tell nobody. So the channels are
+    tried in order of how likely they are to wake you up, and the first success
+    wins; the fallbacks only fire when the one above actually failed.
+    """
+    for channel in (_send_imessage, _send_telegram, _send_email):
+        try:
+            if await channel(message):
+                return True
+        except Exception as e:
+            logger.error(f"❌ alert channel {channel.__name__} blew up: {e}")
+    logger.error("❌ No alert channel worked — the user was NOT told.")
     return False
 
 async def count_movie_tickets(client, headers, movie_id, locations):
@@ -2132,7 +2198,7 @@ async def check_spiderman_availability(client, headers, found):
 
         if gateway_url:
             # A reservation is time-critical, so it always goes out on its own.
-            await send_imessage(
+            await send_alert(
                 f"🚨🕷️ SPIDERMAN — SEATS RESERVED! 🕷️🚨\n\n"
                 f"{info['title']}\n\n{where}\n\n"
                 f"✅ Held for you: {', '.join(booked)}\n\n"
@@ -2176,7 +2242,7 @@ async def flush_findings(findings):
     head = (f"🚨🕷️ SPIDER-MAN SEATS AVAILABLE 🕷️🚨\n\n"
             f"{len(lines)} show{'s' if len(lines) != 1 else ''}"
             + (f" at {where}" if where else "") + ":")
-    await send_imessage(
+    await send_alert(
         f"{head}\n\n" + "\n".join(lines[:20])
         + (f"\n…and {len(lines) - 20} more" if len(lines) > 20 else "")
         + f"\n\nBook now: {getattr(config, 'BASE_URL', 'https://ticket.cineplexbd.com/home')}"
@@ -2245,7 +2311,7 @@ async def run_target_order(client, headers, tgt):
         logger.info(f"🎯 [{label}] no qualifying show yet ({len(seen)} in schedule).")
         if seen and not tgt["seen_live"]:
             tgt["seen_live"] = True
-            await send_imessage(
+            await send_alert(
                 f"🎯 STANDING ORDER — no matching show\n\n{label}\n\n"
                 f"Nothing matches your criteria at {LOCATIONS.get(loc_id)} yet.\n\n"
                 "Showtimes listed:\n" + "\n".join(f"• {s}" for s in seen[:12])
@@ -2254,7 +2320,7 @@ async def run_target_order(client, headers, tgt):
 
     if not tgt["notified_onsale"]:
         tgt["notified_onsale"] = True
-        await send_imessage(
+        await send_alert(
             f"🎬 WATCHING FOR YOUR SEATS\n\n{label}\n"
             f"📍 {LOCATIONS.get(loc_id)}\n\n"
             f"{len(shows)} qualifying show(s):\n"
@@ -2344,7 +2410,7 @@ async def run_target_order(client, headers, tgt):
 
     if not tgt["notified_seats"]:
         tgt["notified_seats"] = True
-        await send_imessage(
+        await send_alert(
             f"🚨 {len(block)} SEATS FOUND!\n\n{where}\n\n"
             + ("Booking now — payment link to follow."
                if tgt.get("auto_book") else "Book via Telegram now.")
@@ -2378,7 +2444,7 @@ async def run_target_order(client, headers, tgt):
     if url:
         tgt["done"] = True
         logger.info(f"🎯 [{label}] BOOKED — {url}")
-        await send_imessage(
+        await send_alert(
             f"🎯✅ YOUR SEATS ARE RESERVED!\n\n{where}\n\n"
             f"⚠️ PAY WITHIN ~2 MINUTES OR THE HOLD EXPIRES:\n{url}"
         )
@@ -2393,7 +2459,7 @@ async def run_target_order(client, headers, tgt):
         # there, or a better block may appear.
         tgt["notified_seats"] = False
         logger.error(f"🎯 [{label}] seats free but checkout failed; will retry.")
-        await send_imessage(
+        await send_alert(
             f"🎯⚠️ SEATS FOUND BUT BOOKING FAILED\n\n{where}\n\n"
             f"Book manually now: {getattr(config,'BASE_URL','https://ticket.cineplexbd.com/home')}"
         )
@@ -2491,7 +2557,7 @@ async def monitor_movies_job(context: ContextTypes.DEFAULT_TYPE):
                     logger.error(f"❌ Ticket count failed for {info['title']}: {e}")
                     total, scanned, capped = 0, 0, False
 
-                await send_imessage(
+                await send_alert(
                     build_alert_message(info["title"], info["locations"], total, scanned, capped)
                 )
 
