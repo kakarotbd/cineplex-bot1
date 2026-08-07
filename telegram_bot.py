@@ -1305,7 +1305,7 @@ def site_time_label(time_str):
 async def run_checkout(loc_id, loc_name, movie_title, show_date, show_time_str,
                        selected_seat_titles, seat_json, on_status=None,
                        alternative_blocks=None, allow_any_block=True,
-                       booked_seats=None):
+                       booked_seats=None, guest=False):
     """Drive the site to an SSLCommerz payment link.
 
     Returns the gateway URL on success, or None if any step failed.
@@ -1328,13 +1328,13 @@ async def run_checkout(loc_id, loc_name, movie_title, show_date, show_time_str,
             loc_id, loc_name, movie_title, show_date, show_time_str,
             selected_seat_titles, seat_json, on_status,
             alternative_blocks or [], allow_any_block,
-            booked_seats if booked_seats is not None else []
+            booked_seats if booked_seats is not None else [], guest
         )
 
 async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_time_str,
                                selected_seat_titles, seat_json, on_status=None,
                                alternative_blocks=(), allow_any_block=True,
-                               booked_seats=None):
+                               booked_seats=None, guest=False):
     booked_seats = booked_seats if booked_seats is not None else []
     site_loc = SITE_LOCATION_NAMES.get(loc_id, loc_name.split(",")[0].strip())
     date_label = site_date_label(show_date)
@@ -1376,10 +1376,17 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
             return False
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        browser_context = await browser.new_context(
-            storage_state="login.json", viewport={"width": 1440, "height": 2200}
-        )
+        browser = await p.chromium.launch(headless=True, args=[
+            "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
+            "--disable-software-rasterizer"])
+        # Guest checkout starts from a clean context and logs in as a guest on
+        # the site (below); owner checkout restores the saved account session.
+        if guest:
+            browser_context = await browser.new_context(
+                viewport={"width": 1440, "height": 2200})
+        else:
+            browser_context = await browser.new_context(
+                storage_state="login.json", viewport={"width": 1440, "height": 2200})
         page = await browser_context.new_page()
         page.set_default_timeout(20000)
 
@@ -1402,6 +1409,16 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
         try:
             await update_status(f"{BRAND}\n{RULE}\n\n🌐 Connecting to Star Cineplex…")
             await page.goto("https://ticket.cineplexbd.com/home", wait_until="domcontentloaded")
+
+            # Guest login: the site shows LOGIN / GUEST LOGIN before it will
+            # let you browse. Click GUEST LOGIN so the booking runs on a
+            # throwaway guest account, never the owner's.
+            if guest:
+                try:
+                    await page.get_by_text("GUEST LOGIN", exact=False).first.click(timeout=15000)
+                except Exception as e:
+                    logger.warning(f"guest login click failed: {e}")
+
             await page.locator(".theater_location").wait_for(state="visible", timeout=30000)
 
             # --- 1. Location -------------------------------------------------

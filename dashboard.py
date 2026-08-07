@@ -222,6 +222,46 @@ async def api_book(request):
     return _json({"ok": False, "error": "Checkout failed — the site may be busy."}, 502)
 
 
+async def api_book_guest(request):
+    """Guest checkout for the public site: drive a booking on a THROWAWAY guest
+    account (never the owner's) and return the SSLCommerz payment URL for the
+    visitor to pay. Runs here, in the bot process, because only one process may
+    drive Playwright; the public site forwards to this over loopback."""
+    body = await request.json()
+    seats = body.get("seats") or []
+    if not seats or len(seats) > 10:
+        return _json({"error": "pick 1–10 seats"}, 400)
+    try:
+        loc = int(body["loc"])
+        program = int(body["program"])
+    except (KeyError, ValueError):
+        return _json({"error": "bad request"}, 400)
+
+    h = await _headers()
+    r = await tb.safe_api_post(tb.http(), f"{tb.API_BASE}/get-seat", h,
+                               {"location": loc, "programId": program})
+    seat_json = tb.api_dict(r)
+
+    logger.info(f"🎟️ GUEST booking {seats} @ {body.get('movie')} "
+                f"{body.get('date')} {body.get('time')}")
+    url = await tb.run_checkout(
+        loc_id=loc,
+        loc_name=tb.LOCATIONS.get(loc, str(loc)),
+        movie_title=body.get("movie") or "",
+        show_date=body.get("date") or "",
+        show_time_str=body.get("time") or "",
+        selected_seat_titles=seats,
+        seat_json=seat_json,
+        allow_any_block=False,   # book exactly what the visitor picked, or fail
+        guest=True,
+    )
+    if url:
+        return _json({"ok": True, "payment_url": url, "seats": seats})
+    return _json({"ok": False,
+                  "error": "Could not reserve those seats — they may have just "
+                           "been taken, or the site is busy. Try again."}, 502)
+
+
 async def api_orders(request):
     body = await request.json()
     try:
@@ -555,6 +595,7 @@ def build_app():
     app.router.add_get("/api/shows", api_shows)
     app.router.add_get("/api/seats", api_seats)
     app.router.add_post("/api/book", api_book)
+    app.router.add_post("/api/book-guest", api_book_guest)
     app.router.add_post("/api/orders", api_orders)
     app.router.add_post("/api/orders/toggle", api_orders_toggle)
     app.router.add_post("/api/alarm", api_alarm)

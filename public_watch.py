@@ -349,6 +349,48 @@ async def api_seats(request):
         log.error(f"/api/seats failed: {e}")
         return _json({"rows": []})
 
+DASHBOARD_BOOK_URL = os.environ.get("BOOK_ENDPOINT",
+                                    "http://127.0.0.1:8808/api/book-guest")
+# Auto-booking is gated by a secret. Empty = disabled for everyone (safe
+# default). Only the owner, who has the key, can trigger a real hold+payment;
+# the public gets the Cineplex hand-off instead. This keeps an automated
+# booking endpoint off the open internet.
+BOOK_KEY = os.environ.get("BOOK_KEY", "")
+
+async def api_book(request):
+    """Reserve the picked seats and hand back the payment-gateway URL.
+
+    Gated by BOOK_KEY so the public can't trigger real holds (that would be an
+    abuse vector against Cineplex). The site can't drive a browser itself (a
+    second Playwright would exhaust the machine), so it forwards to the bot
+    process, which runs the guest checkout and returns an SSLCommerz link."""
+    key = request.headers.get("X-Book-Key", "")
+    if not BOOK_KEY or key != BOOK_KEY:
+        return _json({"error": "Auto-booking isn't enabled here. Use “Book on "
+                               "Cineplex” to reserve on Cineplex's own site."}, 403)
+    ip = request.headers.get("X-Forwarded-For", request.remote or "?").split(",")[0].strip()
+    if not _rate_ok(ip, limit=4, window=300):
+        return _json({"error": "Too many booking attempts — wait a few minutes."}, 429)
+    try:
+        body = await request.json()
+        seats = body.get("seats") or []
+        int(body["loc"]); int(body["program"])
+    except Exception:
+        return _json({"error": "bad request"}, 400)
+    if not seats or len(seats) > 10:
+        return _json({"error": "Pick 1–10 seats."}, 400)
+
+    import aiohttp
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.post(DASHBOARD_BOOK_URL, json=body,
+                              timeout=aiohttp.ClientTimeout(total=90)) as r:
+                data = await r.json()
+                return _json(data, r.status)
+    except Exception as e:
+        log.error(f"/api/book forward failed: {e}")
+        return _json({"error": "Booking service is unavailable right now."}, 503)
+
 async def api_seatmap(request):
     """The seat map for one showtime, rendered as a PNG (same renderer the bot
     uses for Telegram)."""
@@ -631,6 +673,7 @@ def build_app():
     app.router.add_get("/api/seats", api_seats)
     app.router.add_get("/api/seatmap", api_seatmap)
     app.router.add_post("/api/watch", api_watch)
+    app.router.add_post("/api/book", api_book)
     app.router.add_static("/static/", STATIC)
     return app
 

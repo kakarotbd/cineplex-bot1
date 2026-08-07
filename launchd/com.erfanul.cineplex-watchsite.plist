@@ -25,6 +25,8 @@
         <string>127.0.0.1</string>
         <key>PUBLIC_WATCH_PORT</key>
         <string>8080</string>
+        <key>BOOK_KEY</key>
+        <string>PUT-A-SECRET-HERE-OR-LEAVE-BLANK-TO-DISABLE</string>
     </dict>
 
     <key>RunAtLoad</key>

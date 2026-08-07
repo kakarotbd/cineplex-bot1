@@ -127,6 +127,13 @@
 const $ = id => document.getElementById(id);
 const j = async u => (await fetch(u)).json();
 
+/* Owner mode: open the site with ?key=SECRET once and it's remembered on this
+   device. With a key, "Book" reserves and jumps to payment. Without it (the
+   public), "Book" hands off to Cineplex's own site. */
+const _params = new URLSearchParams(location.search);
+if(_params.get('key')){ localStorage.setItem('bookKey', _params.get('key')); }
+window._bookKey = localStorage.getItem('bookKey') || '';
+
 /* ---- tabs ---- */
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
@@ -192,9 +199,12 @@ async function loadShowtimes(){
   if(my!==showtimesReq) return;   // user changed selection meanwhile
   if(!showtimes.length){ $('showtimes').innerHTML='<div class="spin">No showtimes for this movie.</div>'; return; }
 
-  window._price = {};
+  window._price = {}; window._time = {};
+  window._movieTitle = $('bmovie').options[$('bmovie').selectedIndex].text;
+  window._date = date;
   $('showtimes').innerHTML = showtimes.map(s=>{
     window._price[s.programId] = s.price;
+    window._time[s.programId] = s.time;
     const pr = s.price ? ` · ৳${s.price}` : '';
     return `<div class="show" data-pid="${s.programId}">
       <div><div class="t">${s.time}${pr}</div><div class="h">${(s.hall||'')} ${s.type?('· '+s.type):''}</div></div>
@@ -278,15 +288,48 @@ function renderSelbar(){
   const n = selected.size;
   if(!n){ bar.className=''; bar.innerHTML='<p class="hint" style="text-align:center">Tap the light-blue seats to pick yours (up to 10).</p>'; return; }
   const total = price? ` · ৳${price*n}` : '';
+  const label = window._bookKey ? 'Book &amp; pay →' : 'Book on Cineplex →';
   bar.className='selbar';
   bar.innerHTML = `<div class="sel-list">Selected <b>${[...selected].join(', ')}</b> (${n})${total}</div>
-    <button id="holdbtn">Book these →</button>`;
+    <button id="holdbtn">${label}</button>`;
   $('holdbtn').onclick = holdSeats;
 }
 
 async function holdSeats(){
-  alert("Booking these seats: " + [...selected].join(', ') +
-        "\n\n(Booking flow is being set up — see the note below the site.)");
+  const btn=$('holdbtn'); if(!btn) return;
+  const bar=$('selbar');
+  let note=bar.querySelector('.bknote');
+  if(!note){ note=document.createElement('div'); note.className='hint bknote';
+             note.style.marginTop='.5rem'; bar.appendChild(note); }
+
+  // Public / no key: hand off to Cineplex's own booking site.
+  if(!window._bookKey){
+    note.textContent='Opening Cineplex — pick '+[...selected].join(', ')+' there and pay on your own account.';
+    window.open('https://ticket.cineplexbd.com/home','_blank','noopener');
+    return;
+  }
+
+  // Owner: reserve on a guest account and jump straight to the payment page.
+  btn.disabled=true; btn.textContent='Reserving… (~40s)';
+  note.textContent='Holding your seats and preparing payment — up to ~40s, don’t close this.';
+  try{
+    const r=await fetch('/api/book',{method:'POST',
+      headers:{'content-type':'application/json','X-Book-Key':window._bookKey},
+      body:JSON.stringify({loc:window._loc, program:window._pid,
+        movie:window._movieTitle, date:window._date, time:window._time[window._pid],
+        seats:[...selected]})});
+    const d=await r.json();
+    if(r.ok && d.ok && d.payment_url){
+      note.textContent='✅ Reserved! Redirecting to the payment page…';
+      window.location.href=d.payment_url;
+    }else{
+      note.textContent='⚠️ '+(d.error||'Could not reserve those seats.');
+      btn.disabled=false; btn.textContent='Try again →';
+    }
+  }catch(e){
+    note.textContent='⚠️ Network error — try again.';
+    btn.disabled=false; btn.textContent='Book &amp; pay →';
+  }
 }
 
 /* ---- watch form: movie dropdown ---- */
