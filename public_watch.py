@@ -183,27 +183,151 @@ async def page_index(request):
 async def api_cinemas(request):
     return _json({"cinemas": [{"id": i, "name": n} for i, n in tb.LOCATIONS.items()]})
 
+_showdate_cache = {}          # loc_id -> (data, monotonic_ts)
+_showdate_lock = asyncio.Lock()
+_SHOWDATE_TTL = 45            # seconds
+
+async def _showdate(loc_id):
+    """Raw get-showdate list for a cinema, cached and serialized.
+
+    The page fires several of these at once (dates + both movie dropdowns), and
+    Cineplex rejects concurrent requests as 'busy' with an empty body — which
+    surfaced as 'No films this date'. A short cache behind a lock means the
+    first call fetches and the rest reuse it, and a transient empty response
+    falls back to the last good one instead of blanking the UI."""
+    now = time.monotonic()
+    async with _showdate_lock:
+        hit = _showdate_cache.get(loc_id)
+        if hit and now - hit[1] < _SHOWDATE_TTL:
+            return hit[0]
+        headers = await session_headers()
+        resp = await tb.safe_api_post(tb.http(), f"{tb.API_BASE}/get-showdate",
+                                      headers, {"location": loc_id})
+        data = tb.api_list(resp)
+        if data:
+            _showdate_cache[loc_id] = (data, now)
+            return data
+        return hit[0] if hit else []   # keep last good on a transient blank
+
 async def api_movies(request):
-    """Films currently listed at a cinema — shortcuts for the form. The film
-    someone is waiting for is often NOT here yet, which is fine: the watch takes
-    a free-typed title too."""
+    """Films listed at a cinema, as {id,title}. With ?date= it's the films on
+    that date; without, the union across all published dates (for the watch
+    form's suggestions — the film you want may not be listed yet, so the form
+    also allows a free-typed title)."""
     try:
         loc_id = int(request.query.get("loc", "0"))
     except ValueError:
         return _json({"movies": []})
+    date = request.query.get("date") or None
     try:
-        headers = await session_headers()
-        resp = await tb.safe_api_post(tb.http(), f"{tb.API_BASE}/get-showdate",
-                                      headers, {"location": loc_id})
-        titles = {}
-        for day in tb.api_list(resp):
+        movies = {}
+        for day in await _showdate(loc_id):
+            if date and day.get("showDate") != date:
+                continue
             for m in day.get("availableMovies", []):
-                if m.get("movie_title"):
-                    titles[m["movie_title"]] = True
-        return _json({"movies": sorted(titles)})
+                if m.get("movie_id") and m.get("movie_title"):
+                    movies[m["movie_id"]] = m["movie_title"]
+        return _json({"movies": [{"id": i, "title": t}
+                                 for i, t in sorted(movies.items(), key=lambda x: x[1])]})
     except Exception as e:
         log.error(f"/api/movies failed: {e}")
         return _json({"movies": []})
+
+async def api_dates(request):
+    """Dates currently published at a cinema."""
+    try:
+        loc_id = int(request.query.get("loc", "0"))
+    except ValueError:
+        return _json({"dates": []})
+    try:
+        out = []
+        for day in await _showdate(loc_id):
+            d = day.get("showDate")
+            if d:
+                out.append({"date": d, "label": tb.pretty_date(d),
+                            "movies": len(day.get("availableMovies", []))})
+        return _json({"dates": out})
+    except Exception as e:
+        log.error(f"/api/dates failed: {e}")
+        return _json({"dates": []})
+
+async def api_showtimes(request):
+    """Showtimes for a movie on a date — fast, one get-shows call, NO seat
+    lookups. Counts are fetched separately (api_seatcount) so the list appears
+    instantly instead of blocking on a dozen serial ~5s /get-seat calls."""
+    try:
+        loc_id = int(request.query.get("loc", "0"))
+        movie_id = int(request.query.get("movieId", "0"))
+    except ValueError:
+        return _json({"showtimes": []})
+    date = request.query.get("date") or None
+    if not (loc_id and movie_id and date):
+        return _json({"showtimes": []})
+    try:
+        headers = await session_headers()
+        sh = await tb.safe_api_post(tb.http(), f"{tb.API_BASE}/get-shows", headers,
+                                    {"location": loc_id, "movieId": movie_id, "showDate": date})
+        out = []
+        for screen in tb.api_list(sh):
+            for st in screen.get("showTimes", []):
+                pid = st.get("programId")
+                if not pid:
+                    continue
+                out.append({
+                    "programId": pid,
+                    "time": tb.format_time(st.get("showTime")),
+                    "raw_time": st.get("showTime"),
+                    "hall": screen.get("screenTitle"),
+                    "type": screen.get("screenTypeName"),
+                })
+        out.sort(key=lambda s: s.get("raw_time") or "")
+        return _json({"showtimes": out})
+    except Exception as e:
+        log.error(f"/api/showtimes failed: {e}")
+        return _json({"showtimes": []})
+
+async def api_seatcount(request):
+    """Free/total for a single showtime — one get-seat. The frontend calls this
+    per showtime (with limited concurrency) to fill the counts after the list
+    is already on screen."""
+    try:
+        loc_id = int(request.query.get("loc", "0"))
+        pid = int(request.query.get("programId", "0"))
+    except ValueError:
+        return _json({"free": None, "total": None})
+    try:
+        headers = await session_headers()
+        seat = tb.api_dict(await tb.safe_api_post(
+            tb.http(), f"{tb.API_BASE}/get-seat", headers,
+            {"location": loc_id, "programId": pid}))
+        seats = [s for t in seat.get("seatTypes", []) for s in t.get("seatStatus", [])]
+        if not seats:
+            return _json({"free": None, "total": None})
+        return _json({"free": sum(1 for s in seats if s.get("seatStatus") == 1),
+                      "total": len(seats)})
+    except Exception as e:
+        log.error(f"/api/seatcount failed: {e}")
+        return _json({"free": None, "total": None})
+
+async def api_seatmap(request):
+    """The seat map for one showtime, rendered as a PNG (same renderer the bot
+    uses for Telegram)."""
+    try:
+        loc_id = int(request.query.get("loc", "0"))
+        pid = int(request.query.get("programId", "0"))
+    except ValueError:
+        return web.Response(status=400, text="bad params")
+    try:
+        headers = await session_headers()
+        seat = tb.api_dict(await tb.safe_api_post(
+            tb.http(), f"{tb.API_BASE}/get-seat", headers,
+            {"location": loc_id, "programId": pid}))
+        buf = tb.draw_seat_map_image(seat)
+        return web.Response(body=buf.getvalue(), content_type="image/png",
+                            headers={"Cache-Control": "no-store"})
+    except Exception as e:
+        log.error(f"/api/seatmap failed: {e}")
+        return web.Response(status=500, text="seat map unavailable")
 
 async def api_watch(request):
     ip = request.headers.get("X-Forwarded-For", request.remote or "?").split(",")[0].strip()
@@ -461,6 +585,10 @@ def build_app():
     app.router.add_get("/cancel", page_cancel)
     app.router.add_get("/api/cinemas", api_cinemas)
     app.router.add_get("/api/movies", api_movies)
+    app.router.add_get("/api/dates", api_dates)
+    app.router.add_get("/api/showtimes", api_showtimes)
+    app.router.add_get("/api/seatcount", api_seatcount)
+    app.router.add_get("/api/seatmap", api_seatmap)
     app.router.add_post("/api/watch", api_watch)
     app.router.add_static("/static/", STATIC)
     return app

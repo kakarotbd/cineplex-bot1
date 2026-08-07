@@ -3,146 +3,241 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cineplex Ticket Watch</title>
+<title>Star Cineplex — Seats & Ticket Watch</title>
 <style>
   :root{
     --bg:#0b0d12; --card:#151922; --card2:#1c212c; --ink:#e7e9ee;
     --muted:#8b93a4; --line:#2a3140; --accent:#7cc4ff; --accent2:#4a9eff;
-    --ok:#4ade80; --err:#ff8a8a;
+    --ok:#4ade80; --warn:#f59e0b; --err:#ff8a8a;
   }
   *{box-sizing:border-box}
   body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-    background:radial-gradient(1200px 600px at 50% -10%,#1a2030,var(--bg));
-    color:var(--ink);min-height:100vh}
-  .wrap{max-width:32rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
-  .brand{display:flex;align-items:center;gap:.6rem;font-weight:700;letter-spacing:.02em;
-    font-size:1.05rem;color:var(--accent)}
-  h1{font-size:1.7rem;margin:.4rem 0 .3rem;line-height:1.2}
-  .sub{color:var(--muted);margin:0 0 1.8rem}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;
-    padding:1.6rem;box-shadow:0 10px 50px #0005}
-  label{display:block;font-size:.82rem;text-transform:uppercase;letter-spacing:.06em;
-    color:var(--muted);margin:1.1rem 0 .4rem}
-  input,select{width:100%;padding:.75rem .85rem;font-size:1rem;color:var(--ink);
-    background:var(--card2);border:1px solid var(--line);border-radius:11px;outline:none}
+    background:radial-gradient(1200px 600px at 50% -10%,#1a2030,var(--bg));color:var(--ink);min-height:100vh}
+  .wrap{max-width:40rem;margin:0 auto;padding:2rem 1.1rem 4rem}
+  .brand{display:flex;align-items:center;gap:.6rem;font-weight:700;letter-spacing:.02em;font-size:1rem;color:var(--accent)}
+  h1{font-size:1.5rem;margin:.4rem 0 .3rem;line-height:1.2}
+  .sub{color:var(--muted);margin:0 0 1.4rem;font-size:.95rem}
+  .tabs{display:flex;gap:.4rem;margin-bottom:1rem}
+  .tab{flex:1;padding:.6rem;text-align:center;background:var(--card);border:1px solid var(--line);
+    border-radius:10px;cursor:pointer;font-weight:600;font-size:.9rem;color:var(--muted)}
+  .tab.active{color:#04101f;background:linear-gradient(180deg,#9ccdff,var(--accent2));border-color:transparent}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.4rem;box-shadow:0 10px 50px #0005}
+  label{display:block;font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:1rem 0 .35rem}
+  input,select{width:100%;padding:.7rem .8rem;font-size:1rem;color:var(--ink);background:var(--card2);border:1px solid var(--line);border-radius:10px;outline:none}
   input:focus,select:focus{border-color:var(--accent2);box-shadow:0 0 0 3px #4a9eff33}
-  .row{display:flex;gap:.75rem}
-  .row>div{flex:1}
-  .hint{font-size:.8rem;color:var(--muted);margin-top:.35rem}
-  button{width:100%;margin-top:1.6rem;padding:.9rem;font-size:1.02rem;font-weight:650;
-    color:#04101f;background:linear-gradient(180deg,#9ccdff,var(--accent2));
-    border:0;border-radius:12px;cursor:pointer}
+  .row{display:flex;gap:.7rem}.row>div{flex:1}
+  .hint{font-size:.78rem;color:var(--muted);margin-top:.3rem}
+  button{margin-top:1.3rem;width:100%;padding:.85rem;font-size:1rem;font-weight:650;color:#04101f;
+    background:linear-gradient(180deg,#9ccdff,var(--accent2));border:0;border-radius:11px;cursor:pointer}
   button:disabled{opacity:.6;cursor:default}
-  .msg{margin-top:1.1rem;padding:.85rem 1rem;border-radius:11px;font-size:.95rem;display:none}
+  .msg{margin-top:1rem;padding:.8rem 1rem;border-radius:10px;font-size:.93rem;display:none}
   .msg.ok{display:block;background:#173a26;border:1px solid #2b6b46;color:var(--ok)}
   .msg.err{display:block;background:#3a1b1b;border:1px solid #6b2b2b;color:var(--err)}
-  .note{margin-top:2rem;font-size:.85rem;color:var(--muted);text-align:center;line-height:1.7}
+  .hidden{display:none}
+  .show{margin-top:.6rem;padding:.7rem .85rem;background:var(--card2);border:1px solid var(--line);
+    border-radius:11px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:.6rem}
+  .show:hover{border-color:var(--accent2)}
+  .show .t{font-weight:650}.show .h{font-size:.8rem;color:var(--muted)}
+  .pill{font-size:.78rem;font-weight:700;padding:.2rem .5rem;border-radius:999px;white-space:nowrap}
+  .pill.free{background:#173a26;color:var(--ok)}.pill.low{background:#3a2f14;color:var(--warn)}
+  .pill.none{background:#3a1b1b;color:var(--err)}.pill.q{background:#222836;color:var(--muted)}
+  .seatwrap{margin-top:1rem;text-align:center}
+  .seatwrap img{max-width:100%;border-radius:12px;border:1px solid var(--line)}
+  .spin{color:var(--muted);font-size:.9rem;margin-top:.8rem}
+  .note{margin-top:1.6rem;font-size:.83rem;color:var(--muted);text-align:center;line-height:1.6}
   .note b{color:var(--ink)}
-  datalist{color:#000}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="brand">✦ STAR CINEPLEX</div>
-  <h1>Get told the second tickets go live</h1>
-  <p class="sub">Pick a show — even one that isn't on sale yet — and we'll email you
-    the moment matching seats open. You book on Cineplex with your own account.
-    We never see your password and never book for you.</p>
+  <h1>Seats &amp; ticket watch</h1>
+  <p class="sub">Check live seat availability, or get an email the moment a
+    future show goes on sale — you book on Cineplex with your own account.</p>
 
-  <div class="card">
-    <label for="cinema">Cinema</label>
-    <select id="cinema"></select>
+  <label for="cinema">Cinema</label>
+  <select id="cinema"></select>
 
-    <label for="movie">Movie</label>
-    <input id="movie" list="movielist" placeholder="Type a film — even one not out yet"
-           autocomplete="off">
-    <datalist id="movielist"></datalist>
-    <div class="hint">Leave blank to watch every film at this cinema.</div>
+  <div class="tabs">
+    <div class="tab active" data-tab="browse">🎬 Check seats now</div>
+    <div class="tab" data-tab="watch">🔔 Watch for tickets</div>
+  </div>
 
+  <!-- ===================== BROWSE / SEAT AVAILABILITY ===================== -->
+  <div class="card" id="panel-browse">
     <div class="row">
       <div>
-        <label for="date">Date</label>
-        <input id="date" type="date">
-        <div class="hint">Blank = any date.</div>
+        <label for="bdate">Date</label>
+        <select id="bdate"><option value="">Loading…</option></select>
       </div>
       <div>
-        <label for="time">Earliest time</label>
-        <input id="time" type="time">
-        <div class="hint">Blank = any time.</div>
+        <label for="bmovie">Movie</label>
+        <select id="bmovie"><option value="">Pick a date first</option></select>
       </div>
     </div>
+    <div id="showtimes"></div>
+    <div id="seatarea" class="seatwrap"></div>
+  </div>
 
+  <!-- ===================== WATCH FORM ===================== -->
+  <div class="card hidden" id="panel-watch">
+    <label for="movie">Movie</label>
+    <select id="movie"><option value="">Any movie</option></select>
+    <div id="movieOtherWrap" class="hidden">
+      <input id="movieOther" placeholder="Type a title — even one not out yet" autocomplete="off">
+      <div class="hint">Matched as a substring, so “spider” catches every Spider-Man show.</div>
+    </div>
+
+    <div class="row">
+      <div><label for="wdate">Date</label><input id="wdate" type="date"><div class="hint">Blank = any date.</div></div>
+      <div><label for="wtime">Earliest time</label><input id="wtime" type="time"><div class="hint">Blank = any time.</div></div>
+    </div>
     <div class="row">
       <div>
         <label for="seats">Seats</label>
-        <select id="seats">
-          <option value="1">1</option><option value="2" selected>2</option>
-          <option value="3">3</option><option value="4">4</option>
-          <option value="5">5</option><option value="6">6</option>
-        </select>
+        <select id="seats"></select>
       </div>
-      <div>
-        <label for="email">Your email</label>
-        <input id="email" type="email" placeholder="you@example.com" autocomplete="email">
-      </div>
+      <div style="flex:2"><label for="email">Your email</label><input id="email" type="email" placeholder="you@example.com"></div>
     </div>
-
-    <button id="go">Watch for tickets</button>
-    <div id="msg" class="msg"></div>
+    <button id="add">Watch for tickets</button>
+    <div id="wmsg" class="msg"></div>
+    <p class="note">You'll get a <b>confirmation email</b> first — the watch only
+      starts once you click the link in it. One alert per watch, then it's done.</p>
   </div>
-
-  <p class="note">You'll get a <b>confirmation email</b> first — the watch only
-    starts once you click the link in it.<br>One alert per watch, then it's done.
-    Cancel anytime from any email we send.</p>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
+const j = async u => (await fetch(u)).json();
 
-async function loadCinemas(){
-  const {cinemas} = await (await fetch('/api/cinemas')).json();
-  $('cinema').innerHTML = cinemas.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
-  loadMovies();
-}
-async function loadMovies(){
-  $('movielist').innerHTML = '';
-  try{
-    const {movies} = await (await fetch('/api/movies?loc='+$('cinema').value)).json();
-    $('movielist').innerHTML = movies.map(m=>`<option value="${m.replace(/"/g,'&quot;')}">`).join('');
-  }catch{}
-}
-$('cinema').addEventListener('change', loadMovies);
-
-$('go').addEventListener('click', async ()=>{
-  const msg = $('msg');
-  msg.className = 'msg';
-  const body = {
-    loc_id: $('cinema').value,
-    movie: $('movie').value.trim(),
-    show_date: $('date').value,
-    time_after: $('time').value,
-    seat_count: $('seats').value,
-    email: $('email').value.trim(),
-  };
-  if(!body.email){ msg.className='msg err'; msg.textContent='Enter your email.'; return; }
-  $('go').disabled = true; $('go').textContent = 'Setting up…';
-  try{
-    const r = await fetch('/api/watch', {method:'POST',
-      headers:{'content-type':'application/json'}, body: JSON.stringify(body)});
-    const d = await r.json();
-    if(r.ok && d.ok){
-      msg.className='msg ok';
-      msg.textContent = '✅ ' + d.message;
-      $('go').textContent = 'Watch created';
-    }else{
-      msg.className='msg err'; msg.textContent = d.error || 'Something went wrong.';
-      $('go').disabled = false; $('go').textContent = 'Watch for tickets';
-    }
-  }catch(e){
-    msg.className='msg err'; msg.textContent = 'Network error — try again.';
-    $('go').disabled = false; $('go').textContent = 'Watch for tickets';
-  }
+/* ---- tabs ---- */
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+  t.classList.add('active');
+  const b = t.dataset.tab === 'browse';
+  $('panel-browse').classList.toggle('hidden', !b);
+  $('panel-watch').classList.toggle('hidden', b);
 });
+
+/* ---- seats 1..10 ---- */
+for (let n = 1; n <= 10; n++) {
+  const o = document.createElement('option'); o.value = n; o.textContent = n;
+  if (n === 2) o.selected = true; $('seats').appendChild(o);
+}
+
+/* ---- cinemas ---- */
+async function loadCinemas(){
+  const {cinemas} = await j('/api/cinemas');
+  $('cinema').innerHTML = cinemas.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+  onCinema();
+}
+$('cinema').onchange = onCinema;
+async function onCinema(){ await Promise.all([loadDates(), loadWatchMovies()]); }
+
+/* ---- browse: dates ---- */
+async function loadDates(){
+  $('bdate').innerHTML = '<option>Loading…</option>';
+  $('bmovie').innerHTML = '<option value="">Pick a date first</option>';
+  $('showtimes').innerHTML = ''; $('seatarea').innerHTML = '';
+  const {dates} = await j('/api/dates?loc='+$('cinema').value);
+  if(!dates.length){ $('bdate').innerHTML='<option value="">No dates published yet</option>'; return; }
+  $('bdate').innerHTML = '<option value="">Choose a date…</option>' +
+    dates.map(d=>`<option value="${d.date}">${d.label} (${d.movies} films)</option>`).join('');
+}
+$('bdate').onchange = loadBrowseMovies;
+
+/* ---- browse: movies for the chosen date ---- */
+async function loadBrowseMovies(){
+  $('showtimes').innerHTML=''; $('seatarea').innerHTML='';
+  const date=$('bdate').value;
+  if(!date){ $('bmovie').innerHTML='<option value="">Pick a date first</option>'; return; }
+  $('bmovie').innerHTML='<option value="">Loading…</option>';
+  const loc=$('cinema').value;
+  const {movies} = await j(`/api/movies?loc=${loc}&date=${date}`);
+  if($('bdate').value!==date) return;   // date changed while we were loading
+  if(!movies.length){ $('bmovie').innerHTML='<option value="">No films this date</option>'; return; }
+  $('bmovie').innerHTML = '<option value="">Choose a movie…</option>' +
+    movies.map(m=>`<option value="${m.id}">${m.title.replace(/</g,'&lt;')}</option>`).join('');
+}
+$('bmovie').onchange = loadShowtimes;
+
+/* ---- browse: showtimes (instant), then fill counts in parallel ---- */
+let showtimesReq = 0;   // guards against a stale response overwriting a newer one
+async function loadShowtimes(){
+  $('seatarea').innerHTML='';
+  const movieId=$('bmovie').value, date=$('bdate').value, loc=$('cinema').value;
+  if(!movieId || !/^\d+$/.test(movieId)){ $('showtimes').innerHTML=''; return; }
+  const my = ++showtimesReq;
+  $('showtimes').innerHTML='<div class="spin">Loading showtimes…</div>';
+  let showtimes;
+  try{ ({showtimes} = await j(`/api/showtimes?loc=${loc}&movieId=${movieId}&date=${date}`)); }
+  catch(e){ if(my===showtimesReq) $('showtimes').innerHTML='<div class="spin">Could not load showtimes.</div>'; return; }
+  if(my!==showtimesReq) return;   // user changed selection meanwhile
+  if(!showtimes.length){ $('showtimes').innerHTML='<div class="spin">No showtimes for this movie.</div>'; return; }
+
+  $('showtimes').innerHTML = showtimes.map(s=>`
+    <div class="show" data-pid="${s.programId}">
+      <div><div class="t">${s.time}</div><div class="h">${(s.hall||'')} ${s.type?('· '+s.type):''}</div></div>
+      <span class="pill q" id="pill-${s.programId}">seats…</span>
+    </div>`).join('');
+  document.querySelectorAll('.show').forEach(el=>el.onclick=()=>showSeatMap(el.dataset.pid, el));
+
+  // fill the seat counts a few at a time so we don't hammer the API
+  const queue = showtimes.map(s=>s.programId);
+  const worker = async ()=>{
+    while(queue.length){
+      if(my!==showtimesReq) return;
+      const pid = queue.shift();
+      try{
+        const c = await j(`/api/seatcount?loc=${loc}&programId=${pid}`);
+        if(my!==showtimesReq) return;
+        const pill=$('pill-'+pid); if(!pill) continue;
+        if(c.free==null){ pill.className='pill q'; pill.textContent='tap to view'; }
+        else{ const cls=c.free===0?'none':(c.free<=15?'low':'free');
+              pill.className='pill '+cls; pill.textContent=c.free+' free'; }
+      }catch(e){ const pill=$('pill-'+pid); if(pill){pill.className='pill q';pill.textContent='tap to view';} }
+    }
+  };
+  await Promise.all([worker(),worker(),worker()]);   // concurrency 3
+}
+
+function showSeatMap(pid, el){
+  document.querySelectorAll('.show').forEach(x=>x.style.borderColor='');
+  if(el) el.style.borderColor='var(--accent2)';
+  const loc=$('cinema').value;
+  $('seatarea').innerHTML='<div class="spin">Loading seat map…</div>';
+  const img=new Image();
+  img.onload=()=>{ $('seatarea').innerHTML=''; $('seatarea').appendChild(img); };
+  img.onerror=()=>{ $('seatarea').innerHTML='<div class="spin">Seat map unavailable.</div>'; };
+  img.src=`/api/seatmap?loc=${loc}&programId=${pid}&t=${Date.now()}`;
+}
+
+/* ---- watch form: movie dropdown ---- */
+async function loadWatchMovies(){
+  const {movies} = await j('/api/movies?loc='+$('cinema').value);
+  $('movie').innerHTML = '<option value="">Any movie</option>' +
+    movies.map(m=>`<option value="${m.title.replace(/"/g,'&quot;').replace(/</g,'&lt;')}">${m.title.replace(/</g,'&lt;')}</option>`).join('') +
+    '<option value="__other__">Other — type a title not listed yet…</option>';
+}
+$('movie').onchange = ()=>{
+  $('movieOtherWrap').classList.toggle('hidden', $('movie').value!=='__other__');
+};
+
+$('add').onclick = async ()=>{
+  const msg=$('wmsg'); msg.className='msg';
+  let movie=$('movie').value;
+  if(movie==='__other__') movie=$('movieOther').value.trim();
+  const body={loc_id:$('cinema').value, movie, show_date:$('wdate').value,
+    time_after:$('wtime').value, seat_count:$('seats').value, email:$('email').value.trim()};
+  if(!body.email){ msg.className='msg err'; msg.textContent='Enter your email.'; return; }
+  $('add').disabled=true; $('add').textContent='Setting up…';
+  try{
+    const r=await fetch('/api/watch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(r.ok&&d.ok){ msg.className='msg ok'; msg.textContent='✅ '+d.message; $('add').textContent='Watch created'; }
+    else{ msg.className='msg err'; msg.textContent=d.error||'Something went wrong.'; $('add').disabled=false; $('add').textContent='Watch for tickets'; }
+  }catch(e){ msg.className='msg err'; msg.textContent='Network error — try again.'; $('add').disabled=false; $('add').textContent='Watch for tickets'; }
+};
 
 loadCinemas();
 </script>
