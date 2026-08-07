@@ -141,6 +141,32 @@
   </div>
 </div>
 
+<!-- booking method modal (guest / own account) -->
+<div id="bookmodal" style="display:none;position:fixed;inset:0;background:#000a;z-index:50;
+     align-items:center;justify-content:center;padding:1rem">
+  <div class="card" style="max-width:24rem;width:100%">
+    <h1 style="font-size:1.2rem;margin:0 0 .3rem">Complete your booking</h1>
+    <p class="hint" id="bm-seats" style="margin-top:0"></p>
+    <div class="tabs">
+      <div class="tab active" data-bm="guest">🎫 As guest</div>
+      <div class="tab" data-bm="user">👤 My Cineplex account</div>
+    </div>
+    <div id="bm-guest">
+      <label>Your name</label><input id="bm-name" placeholder="Name for the ticket">
+      <label>Mobile number</label><input id="bm-phone" placeholder="01XXXXXXXXX" inputmode="tel">
+      <p class="hint">The ticket confirmation SMS goes to this number.</p>
+    </div>
+    <div id="bm-user" class="hidden">
+      <label>Cineplex email / mobile</label><input id="bm-email" autocomplete="username" placeholder="your Cineplex login">
+      <label>Cineplex password</label><input id="bm-pass" type="password" autocomplete="current-password" placeholder="your Cineplex password">
+      <p class="hint">Used once to book on your own account, then discarded. Booking runs on your machine.</p>
+    </div>
+    <button id="bm-go">Reserve &amp; pay →</button>
+    <div id="bm-msg" class="msg"></div>
+    <p class="hint" style="text-align:center;margin-top:.8rem"><span id="bm-close" style="cursor:pointer">Cancel</span></p>
+  </div>
+</div>
+
 <!-- admin: manage users -->
 <div id="usersPanel" class="card hidden" style="margin-top:1rem">
   <h1 style="font-size:1.1rem;margin:0 0 .6rem">👥 Who can book</h1>
@@ -416,40 +442,75 @@ function renderSelbar(){
   $('holdbtn').onclick = holdSeats;
 }
 
-async function holdSeats(){
-  const btn=$('holdbtn'); if(!btn) return;
-  const bar=$('selbar');
-  let note=bar.querySelector('.bknote');
-  if(!note){ note=document.createElement('div'); note.className='hint bknote';
-             note.style.marginTop='.5rem'; bar.appendChild(note); }
-
-  // Public / no key: hand off to Cineplex's own booking site.
+function holdSeats(){
+  // Public / not signed in: hand off to Cineplex's own booking site.
   if(!window._bookKey){
+    const bar=$('selbar');
+    let note=bar.querySelector('.bknote');
+    if(!note){ note=document.createElement('div'); note.className='hint bknote'; note.style.marginTop='.5rem'; bar.appendChild(note); }
     note.textContent='Opening Cineplex — pick '+[...selected].join(', ')+' there and pay on your own account.';
     window.open('https://ticket.cineplexbd.com/home','_blank','noopener');
     return;
   }
+  // Admin books on the owner account directly; other users choose how.
+  if(window._isAdmin){ bookNow('owner', {}); return; }
+  openBookModal();
+}
 
-  // Owner: reserve on a guest account and jump straight to the payment page.
-  btn.disabled=true; btn.textContent='Reserving… (~40s)';
-  note.textContent='Holding your seats and preparing payment — up to ~40s, don’t close this.';
+/* booking-method modal for non-admin users */
+function openBookModal(){
+  $('bm-msg').className='msg';
+  $('bm-seats').textContent='Seats: '+[...selected].join(', ');
+  $('bookmodal').style.display='flex';
+}
+document.querySelectorAll('#bookmodal .tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('#bookmodal .tab').forEach(x=>x.classList.remove('active'));
+  t.classList.add('active');
+  const g=t.dataset.bm==='guest';
+  $('bm-guest').classList.toggle('hidden', !g);
+  $('bm-user').classList.toggle('hidden', g);
+});
+$('bm-close').onclick=()=>{ $('bookmodal').style.display='none'; };
+$('bm-go').onclick=()=>{
+  const method = document.querySelector('#bookmodal .tab.active').dataset.bm;
+  const msg=$('bm-msg'); msg.className='msg';
+  let extra={};
+  if(method==='guest'){
+    const name=$('bm-name').value.trim(), phone=$('bm-phone').value.trim();
+    if(!name || !phone){ msg.className='msg err'; msg.textContent='Enter your name and mobile number.'; return; }
+    extra={cust_name:name, cust_phone:phone};
+  }else{
+    const email=$('bm-email').value.trim(), pass=$('bm-pass').value;
+    if(!email || !pass){ msg.className='msg err'; msg.textContent='Enter your Cineplex email and password.'; return; }
+    extra={login_email:email, login_password:pass};
+  }
+  $('bookmodal').style.display='none';
+  bookNow(method, extra);
+};
+
+async function bookNow(method, extra){
+  const btn=$('holdbtn'); const bar=$('selbar');
+  let note=bar.querySelector('.bknote');
+  if(!note){ note=document.createElement('div'); note.className='hint bknote'; note.style.marginTop='.5rem'; bar.appendChild(note); }
+  if(btn){ btn.disabled=true; btn.textContent='Reserving… (~40s)'; }
+  note.textContent='Holding your seats and preparing payment — up to ~60s, don’t close this.';
   try{
     const r=await fetch('/api/book',{method:'POST',
       headers:{'content-type':'application/json','X-Book-Key':window._bookKey},
-      body:JSON.stringify({loc:window._loc, program:window._pid,
+      body:JSON.stringify(Object.assign({loc:window._loc, program:window._pid,
         movie:window._movieTitle, date:window._date, time:window._time[window._pid],
-        seats:[...selected]})});
+        seats:[...selected], method}, extra))});
     const d=await r.json();
     if(r.ok && d.ok && d.payment_url){
       note.textContent='✅ Reserved! Redirecting to the payment page…';
       window.location.href=d.payment_url;
     }else{
       note.textContent='⚠️ '+(d.error||'Could not reserve those seats.');
-      btn.disabled=false; btn.textContent='Try again →';
+      if(btn){ btn.disabled=false; btn.textContent='Try again →'; }
     }
   }catch(e){
     note.textContent='⚠️ Network error — try again.';
-    btn.disabled=false; btn.textContent='Book &amp; pay →';
+    if(btn){ btn.disabled=false; btn.textContent='Book & pay →'; }
   }
 }
 

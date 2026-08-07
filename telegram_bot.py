@@ -1305,7 +1305,8 @@ def site_time_label(time_str):
 async def run_checkout(loc_id, loc_name, movie_title, show_date, show_time_str,
                        selected_seat_titles, seat_json, on_status=None,
                        alternative_blocks=None, allow_any_block=True,
-                       booked_seats=None, guest=False):
+                       booked_seats=None, mode="owner", cust_name=None,
+                       cust_phone=None, login_email=None, login_password=None):
     """Drive the site to an SSLCommerz payment link.
 
     Returns the gateway URL on success, or None if any step failed.
@@ -1328,13 +1329,15 @@ async def run_checkout(loc_id, loc_name, movie_title, show_date, show_time_str,
             loc_id, loc_name, movie_title, show_date, show_time_str,
             selected_seat_titles, seat_json, on_status,
             alternative_blocks or [], allow_any_block,
-            booked_seats if booked_seats is not None else [], guest
+            booked_seats if booked_seats is not None else [],
+            mode, cust_name, cust_phone, login_email, login_password
         )
 
 async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_time_str,
                                selected_seat_titles, seat_json, on_status=None,
                                alternative_blocks=(), allow_any_block=True,
-                               booked_seats=None, guest=False):
+                               booked_seats=None, mode="owner", cust_name=None,
+                               cust_phone=None, login_email=None, login_password=None):
     booked_seats = booked_seats if booked_seats is not None else []
     site_loc = SITE_LOCATION_NAMES.get(loc_id, loc_name.split(",")[0].strip())
     date_label = site_date_label(show_date)
@@ -1379,14 +1382,15 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
         browser = await p.chromium.launch(headless=True, args=[
             "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
             "--disable-software-rasterizer"])
-        # Guest checkout starts from a clean context and logs in as a guest on
-        # the site (below); owner checkout restores the saved account session.
-        if guest:
-            browser_context = await browser.new_context(
-                viewport={"width": 1440, "height": 2200})
-        else:
+        # owner   -> restore the saved account session (login.json)
+        # guest   -> clean context, click GUEST LOGIN, fill name/phone at purchase
+        # user    -> clean context, log in with the user's own Cineplex account
+        if mode == "owner":
             browser_context = await browser.new_context(
                 storage_state="login.json", viewport={"width": 1440, "height": 2200})
+        else:
+            browser_context = await browser.new_context(
+                viewport={"width": 1440, "height": 2200})
         page = await browser_context.new_page()
         page.set_default_timeout(20000)
 
@@ -1424,8 +1428,21 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
                 except Exception as e:
                     logger.warning(f"guest login click failed: {e}")
 
-            if guest:
+            async def do_user_login(email, password):
+                """Log in with the user's own Cineplex account. reCAPTCHA on the
+                login form is the same invisible one guest login passes."""
+                await page.get_by_role("button", name=re.compile("^LOGIN$", re.I)).first.click(timeout=15000)
+                await page.locator("input[name=email]").fill(email, timeout=15000)
+                await page.locator("input[name=password]").fill(password)
+                await page.get_by_role("button", name=re.compile("^LOGIN$", re.I)).last.click()
+                # Logged-in state: the location bar appears and no login form remains.
+                await page.locator(".theater_location").wait_for(state="visible", timeout=30000)
+                await page.wait_for_timeout(2500)
+
+            if mode == "guest":
                 await do_guest_login()
+            elif mode == "user":
+                await do_user_login(login_email, login_password)
 
             # Pre-select the cinema in localStorage so the app loads with it
             # already chosen — skipping Cineplex's flaky location dropdown. Runs
@@ -1738,6 +1755,17 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
 
             # --- 8. Terms + purchase --------------------------------------------
             await update_status(f"{BRAND}\n{RULE}\n\n🔐 Preparing secure payment…")
+
+            # Guest checkout asks for the buyer's name + phone before payment
+            # (a logged-in account has these on file, so it skips this).
+            if mode == "guest":
+                try:
+                    await page.fill("input[name=customer_name]", cust_name or "Guest")
+                    await page.fill("input[name=msisdn]", cust_phone or "")
+                    await page.fill("input[name=msisdn_confirm]", cust_phone or "")
+                    logger.info("guest: filled name/phone on purchase form")
+                except Exception as e:
+                    logger.warning(f"guest purchase form fill failed: {e}")
 
             try:
                 chk = page.locator("input[type=checkbox]").first
