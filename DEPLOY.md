@@ -1,17 +1,75 @@
-# Running the bot on a free Oracle Cloud server
+# Running the bot on a free cloud VM
 
-Your laptop sleeps. A ticket drop doesn't care. This puts the bot on an
-always-free VM so it keeps watching.
+Your laptop sleeps. A ticket drop doesn't care. This puts things on an
+always-free VM so they keep running.
 
-Read the two limitations at the bottom before you rely on it.
+Two clouds are covered: **Google Cloud** (the recommended free option) and
+**Oracle**. Read the two limitations at the bottom before you rely on either.
 
 ---
 
-## 1. Get the machine
+## Google Cloud — free `e2-micro` (recommended)
 
-Oracle Cloud's **Always Free** tier is free indefinitely, not a trial. Sign up
-at <https://cloud.oracle.com>. It asks for a card to verify identity; it isn't
-charged while you stay inside the free allowances.
+The `e2-micro` is in Google's Always Free tier — **free forever, not a trial** —
+but it has only **1 GB of RAM**, so two rules matter:
+
+1. **Run only the public watch site here.** Leave the interactive booking bot on
+   your Mac. One Chromium fits 1 GB with swap; two do not.
+2. **Add swap**, or Chromium will be OOM-killed mid-check.
+
+**Create the VM** — console.cloud.google.com → Compute Engine → Create instance:
+
+| Setting | Value |
+| --- | --- |
+| Machine type | **`e2-micro`** |
+| Region | **`us-west1`, `us-central1` or `us-east1`** — only these are free |
+| Boot disk | Ubuntu 24.04, 30 GB standard (free allowance) |
+| Firewall | tick **Allow HTTP** (and add a rule for 8080, below) |
+
+The US region is fine: the watch site only sends email, it isn't latency-
+critical. (The booking bot, which is, stays on your Mac.)
+
+**Open port 8080** — VPC network → Firewall → Create rule: ingress, source
+`0.0.0.0/0`, TCP `8080`.
+
+**On the VM:**
+
+```sh
+# swap first — without it Chromium dies on a 1 GB box
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER && exec su - $USER
+```
+
+Then copy the code up (from your Mac) and start **only** the watch service:
+
+```sh
+rsync -av --exclude venv --exclude __pycache__ --exclude '*.log' \
+      ~/cineplex-bot/ <user>@<vm-ip>:~/cineplex-bot/
+
+# on the VM:
+cd ~/cineplex-bot && echo '[]' > watches.json
+export PUBLIC_BASE_URL="http://<vm-ip>:8080"
+docker compose up -d --build public-watch      # just this one service
+docker compose logs -f public-watch
+```
+
+Your public site is then `http://<vm-ip>:8080`. The booking bot keeps running
+on your Mac, untouched — nothing to stop, no 409, because the watch site
+doesn't touch Telegram.
+
+---
+
+## Oracle Cloud — free ARM VM (alternative)
+
+Oracle's **Always Free** tier is also free indefinitely. It gives a much bigger
+box (ARM, up to 4 OCPU / 24 GB), enough to run *everything* — bot and watch
+site both — if you'd rather move the whole thing off the Mac. Sign up at
+<https://cloud.oracle.com>; it asks for a card to verify identity but isn't
+charged inside the free allowances.
 
 Create a **Compute → Instance** with:
 
