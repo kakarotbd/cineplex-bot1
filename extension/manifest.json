@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Cineplex Ticket Watch",
+  "version": "0.1.0",
+  "description": "Get a browser alert the moment your Star Cineplex seats go on sale. Uses your own login, on your own machine — nothing is sent to any server.",
+  "permissions": ["storage", "alarms", "notifications"],
+  "host_permissions": [
+    "https://cineplex-ticket-api.cineplexbd.com/*",
+    "https://ticket.cineplexbd.com/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Cineplex Ticket Watch"
+  },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "content_scripts": [
+    {
+      "matches": ["https://ticket.cineplexbd.com/*"],
+      "js": ["capture.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://ticket.cineplexbd.com/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ]
+}

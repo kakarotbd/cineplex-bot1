@@ -1,0 +1,64 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root{
+    --bg:#0f1218; --card:#1a1f2b; --line:#2a3140; --ink:#e7e9ee;
+    --muted:#8b93a4; --accent:#7cc4ff; --accent2:#4a9eff; --ok:#4ade80; --warn:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  body{width:340px;margin:0;font:13px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  header{padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+  h1{margin:0;font-size:15px;letter-spacing:.02em}
+  h1 small{color:var(--accent);font-weight:400}
+  .status{margin-top:8px;font-size:12px;padding:7px 10px;border-radius:8px;background:var(--card)}
+  .status.ok{color:var(--ok)} .status.warn{color:var(--warn)}
+  .body{padding:14px 16px}
+  label{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:10px 0 4px}
+  input,select{width:100%;padding:8px 9px;font-size:13px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;outline:none}
+  input:focus,select:focus{border-color:var(--accent2)}
+  .row{display:flex;gap:8px} .row>div{flex:1}
+  button{margin-top:14px;width:100%;padding:9px;font-size:13px;font-weight:600;color:#04101f;background:linear-gradient(180deg,#9ccdff,var(--accent2));border:0;border-radius:8px;cursor:pointer}
+  button.mini{margin:0;width:auto;padding:4px 8px;font-size:11px;background:#2a3140;color:var(--ink)}
+  .watch{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 10px;margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .watch .w{font-size:12px} .watch .sub{color:var(--muted);font-size:11px;margin-top:2px}
+  .fired{color:var(--ok);font-size:11px}
+  .empty{color:var(--muted);font-size:12px;margin-top:10px;text-align:center}
+  hr{border:0;border-top:1px solid var(--line);margin:16px 0 6px}
+  .hint{color:var(--muted);font-size:11px;margin-top:3px}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎟️ Cineplex Watch <small>watch-only</small></h1>
+  <div id="status" class="status">…</div>
+</header>
+<div class="body">
+  <label>Cinema</label>
+  <select id="cinema"></select>
+
+  <label>Movie <span class="hint">(blank = any)</span></label>
+  <input id="movie" placeholder="e.g. spider — even one not out yet">
+
+  <div class="row">
+    <div><label>Date</label><input id="date" type="date"></div>
+    <div><label>After</label><input id="time" type="time"></div>
+  </div>
+  <div class="row">
+    <div>
+      <label>Seats</label>
+      <select id="seats">
+        <option>1</option><option selected>2</option><option>3</option>
+        <option>4</option><option>5</option><option>6</option>
+      </select>
+    </div>
+    <div style="flex:2"><label>&nbsp;</label><button id="add" style="margin:0">Add watch</button></div>
+  </div>
+
+  <hr>
+  <div id="list"></div>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>
