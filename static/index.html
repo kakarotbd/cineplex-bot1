@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>JARVIS · Cineplex Control</title>
+<style>
+  :root{
+    --bg:#0b0d14; --panel:#141824; --panel2:#1b2030; --edge:#252b3d;
+    --ink:#eef1f8; --dim:#98a0b8; --faint:#6b7280;
+    --accent:#7c5ce6; --accent2:#a855f7;
+    --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444;
+    --r:16px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(1100px 620px at 12% -8%, #23103f 0%, transparent 62%),
+      radial-gradient(900px 520px at 105% 8%, #0e2a44 0%, transparent 60%),
+      var(--bg);
+    color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;
+    min-height:100vh; padding:20px 16px 120px; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px;margin:0 auto}
+  header{display:flex;align-items:center;gap:14px;margin-bottom:20px;flex-wrap:wrap}
+  .orb{
+    width:46px;height:46px;border-radius:50%;flex:none;position:relative;
+    background:radial-gradient(circle at 35% 30%,#b79cff,var(--accent) 45%,#3a1d7a 100%);
+    box-shadow:0 0 0 1px #ffffff18, 0 0 26px #7c5ce680;
+  }
+  .orb.live{animation:pulse 1.3s ease-in-out infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 1px #ffffff18,0 0 22px #7c5ce680}
+                   50%{box-shadow:0 0 0 1px #ffffff30,0 0 44px #a855f7cc}}
+  h1{font-size:20px;margin:0;letter-spacing:.2px}
+  h1 small{display:block;font-size:12px;color:var(--dim);font-weight:400;letter-spacing:.3px}
+  .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+  .card{
+    background:linear-gradient(180deg,var(--panel),var(--panel2));
+    border:1px solid var(--edge);border-radius:var(--r);padding:16px;
+  }
+  .card h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;
+           color:var(--dim);margin:0 0 12px}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:10px;
+       padding:7px 0;border-bottom:1px solid #ffffff0a}
+  .row:last-child{border-bottom:0}
+  .k{color:var(--dim);font-size:13px}
+  .v{font-weight:600;font-size:13px}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;
+        font-size:11px;font-weight:700;letter-spacing:.04em}
+  .pill.ok{background:#22c55e22;color:#4ade80}
+  .pill.bad{background:#ef444422;color:#f87171}
+  .pill.warn{background:#f59e0b22;color:#fbbf24}
+  .pill.off{background:#ffffff10;color:var(--dim)}
+  button{
+    font:inherit;font-weight:600;color:var(--ink);cursor:pointer;
+    background:#ffffff10;border:1px solid var(--edge);border-radius:10px;padding:9px 14px;
+    transition:.15s;
+  }
+  button:hover{background:#ffffff1a;border-color:#3a4159}
+  button:active{transform:translateY(1px)}
+  button.primary{background:linear-gradient(180deg,var(--accent),#5b3fc4);border-color:#7c5ce6}
+  button.danger{background:#ef444422;border-color:#ef444455;color:#fca5a5}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  select,input{
+    font:inherit;color:var(--ink);background:#0d1018;border:1px solid var(--edge);
+    border-radius:10px;padding:9px 11px;width:100%;
+  }
+  .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  .muted{color:var(--dim);font-size:12px}
+  .stack{display:flex;flex-direction:column;gap:10px}
+
+  /* seat map */
+  .seatmap{background:#fff;border-radius:12px;padding:14px;overflow-x:auto;margin-top:12px}
+  .srow{display:flex;gap:4px;justify-content:center;margin-bottom:5px}
+  .seat{
+    width:26px;height:26px;border-radius:5px;font:600 9px/26px -apple-system,sans-serif;
+    text-align:center;flex:none;user-select:none;
+  }
+  .seat.free{background:#fff;border:1px solid #a8dbb0;color:#28ac46;cursor:pointer}
+  .seat.free:hover{background:#eafaee}
+  .seat.sel{background:#c0e8c6;border:2px solid #28ac46;color:#126e2f;cursor:pointer}
+  .seat.taken{background:#dbdde5;color:#464646}
+  .seat.gap{background:transparent}
+  .screen{height:8px;border-radius:4px;background:#ab7ac8;margin:14px 20px 6px}
+  .screenlbl{text-align:center;color:#c09fd4;font:700 10px/1 sans-serif;letter-spacing:.35em}
+
+  /* jarvis bar */
+  .jarvis{
+    position:fixed;left:0;right:0;bottom:0;z-index:20;
+    background:linear-gradient(180deg,#0b0d14cc,#0b0d14);
+    backdrop-filter:blur(14px);border-top:1px solid var(--edge);padding:12px 16px;
+  }
+  .jarvis .inner{max-width:1080px;margin:0 auto;display:flex;gap:10px;align-items:center}
+  .jarvis input{flex:1}
+  .mic{
+    width:46px;height:46px;border-radius:50%;flex:none;display:grid;place-items:center;
+    font-size:19px;border:1px solid var(--edge);background:#ffffff10;
+  }
+  .mic.on{background:linear-gradient(180deg,#ef4444,#b91c1c);border-color:#ef4444;
+          animation:pulse 1.1s infinite}
+  .said{max-width:1080px;margin:8px auto 0;font-size:12px;color:var(--dim);min-height:16px}
+  .log{
+    max-height:190px;overflow:auto;background:#0d1018;border:1px solid var(--edge);
+    border-radius:10px;padding:10px;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;
+    white-space:pre-wrap;color:#c8d0e4;margin-top:10px;
+  }
+  .toast{
+    position:fixed;left:50%;transform:translateX(-50%);bottom:104px;z-index:40;
+    background:#141824;border:1px solid var(--edge);border-radius:12px;padding:12px 16px;
+    box-shadow:0 12px 40px #0009;max-width:min(92vw,560px);display:none;
+  }
+  .toast.show{display:block}
+  .toast a{color:#a855f7;word-break:break-all}
+  @media (max-width:600px){ body{padding:14px 10px 130px} .grid{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="orb" id="orb"></div>
+    <h1>JARVIS
+      <small>Cineplex control · say “Jarvis” to wake</small>
+    </h1>
+    <span style="flex:1"></span>
+    <span class="pill off" id="conn">connecting…</span>
+  </header>
+
+  <div class="grid">
+
+    <div class="card">
+      <h2>System</h2>
+      <div id="sys" class="stack"><span class="muted">loading…</span></div>
+      <div class="btns">
+        <button onclick="refresh()">Refresh</button>
+        <button onclick="alarmAction('test')">Test alarm</button>
+        <button class="danger" onclick="alarmAction('stop')">Stop alarm</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Standing orders</h2>
+      <div id="orders" class="stack"><span class="muted">loading…</span></div>
+    </div>
+
+    <div class="card" style="grid-column:1/-1">
+      <h2>Find &amp; buy tickets</h2>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+        <select id="loc"   onchange="loadDates()"><option>Cinema…</option></select>
+        <select id="date"  onchange="loadMovies()" disabled><option>Date…</option></select>
+        <select id="movie" onchange="loadShows()"  disabled><option>Movie…</option></select>
+        <select id="show"  onchange="loadSeats()"  disabled><option>Showtime…</option></select>
+      </div>
+      <div id="seatwrap"></div>
+      <div class="btns">
+        <button class="primary" id="bookbtn" onclick="book()" disabled>Book selected</button>
+        <button onclick="suggest()">Pick best seats</button>
+        <span class="muted" id="selinfo" style="align-self:center"></span>
+      </div>
+    </div>
+
+    <div class="card" style="grid-column:1/-1">
+      <h2>Voice</h2>
+      <div id="diag" class="stack"></div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:10px">
+        <select id="voicesel" onchange="setVoice(this.value)"></select>
+        <div class="btns" style="margin:0">
+          <button onclick="testVoice()">Hear voice</button>
+          <button onclick="requestMic()">Grant mic</button>
+        </div>
+      </div>
+
+      <h2 style="margin-top:18px">Train my voice</h2>
+      <div class="muted">
+        Recognition runs on this Mac, so it can learn how <em>you</em> speak.
+        Record the wake word a few times — it stores however Whisper hears your
+        “Jarvis” — then record each command in your own words.
+      </div>
+      <div class="btns">
+        <button class="primary" onclick="trainSample('wake',2)">🎤 Say “Jarvis”</button>
+        <button onclick="trainSample('status',3)">🎤 “status”</button>
+        <button onclick="trainSample('check tickets',3)">🎤 “check tickets”</button>
+        <button onclick="trainSample('list orders',3)">🎤 “list orders”</button>
+        <button onclick="trainSample('stop alarm',3)">🎤 “stop alarm”</button>
+        <button class="danger" onclick="resetProfile()">Clear profile</button>
+      </div>
+      <div class="muted" id="trainstatus" style="margin-top:8px">
+        Tip: record the wake word 3–5 times, normally and quickly.
+      </div>
+    </div>
+
+    <div class="card" style="grid-column:1/-1">
+      <h2>Console</h2>
+      <div class="log" id="log">Ready.</div>
+    </div>
+
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="jarvis">
+  <div class="inner">
+    <button class="mic" id="mic" onclick="toggleMic()" title="Toggle listening">🎙️</button>
+    <input id="cmd" placeholder="Ask or command…  (e.g. “status”, “any seats at Centrepoint”, “stop alarm”)"
+           onkeydown="if(event.key==='Enter')sendCmd(this.value)">
+    <button class="primary" onclick="sendCmd(document.getElementById('cmd').value)">Send</button>
+  </div>
+  <div class="said" id="said"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let SEATS = [], SEL = [], CTX = {};
+
+function log(msg){
+  const el = $('log');
+  el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
+}
+function toast(html, ms=15000){
+  const t = $('toast'); t.innerHTML = html; t.classList.add('show');
+  clearTimeout(t._t); t._t = setTimeout(()=>t.classList.remove('show'), ms);
+}
+async function api(path, opts){
+  const r = await fetch(path, opts);
+  if(!r.ok){ let e; try{e=(await r.json()).error}catch{ e=r.statusText } throw new Error(e||r.status); }
+  return r.json();
+}
+
+/* ---------- state ---------- */
+async function refresh(){
+  try{
+    const s = await api('/api/state');
+    $('conn').className = 'pill ok'; $('conn').textContent = 'online';
+    const hb = s.heartbeat, tick = hb.last_tick_s;
+    const health = tick==null ? ['bad','no heartbeat']
+                 : tick < 150 ? ['ok','healthy'] : ['warn', `stale ${tick}s`];
+    $('sys').innerHTML = `
+      <div class="row"><span class="k">Bot</span>
+        <span class="pill ${health[0]}">${health[1]}</span></div>
+      <div class="row"><span class="k">Heartbeat</span><span class="v">${tick ?? '—'}s ago</span></div>
+      <div class="row"><span class="k">Last sweep</span><span class="v">${fmtAge(hb.last_sweep_s)}</span></div>
+      <div class="row"><span class="k">Orders checked</span><span class="v">${fmtAge(hb.last_target_s)}</span></div>
+      <div class="row"><span class="k">Alarm</span>
+        <span class="pill ${s.alarm.active?'bad':'off'}">${s.alarm.active?'RINGING':'idle'}</span></div>
+      <div class="row"><span class="k">Spider watch</span>
+        <span class="pill ${s.watch.spider?'ok':'off'}">${s.watch.spider?`${s.watch.cinemas} cinemas`:'off'}</span></div>
+      <div class="row"><span class="k">Auto-reserve</span>
+        <span class="pill ${s.watch.auto_reserve?'warn':'off'}">${s.watch.auto_reserve?'armed':'off'}</span></div>`;
+
+    $('orders').innerHTML = s.orders.length ? s.orders.map(o=>`
+      <div class="row" style="align-items:flex-start">
+        <div>
+          <div class="v">${o.name}</div>
+          <div class="muted">${o.cinema} · ${o.date}${o.after?' · after '+o.after:''}<br>
+            ${o.seats ? o.seats : (o.seat_count+' together')}${o.exclude_rows.length?' · not '+o.exclude_rows.join('/'):''}
+            ${o.weekend_only?' · Fri/Sat':''}${o.auto_book?' · auto-book':''}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex:none">
+          <span class="pill ${o.done?'off':(o.enabled?'ok':'off')}">${o.done?'done':(o.enabled?'armed':'off')}</span>
+          <button onclick="toggleOrder(${o.index},'${o.enabled?'disable':'enable'}')">${o.enabled?'Off':'On'}</button>
+          <button class="danger" onclick="toggleOrder(${o.index},'delete')">✕</button>
+        </div>
+      </div>`).join('') : '<span class="muted">No standing orders.</span>';
+  }catch(e){
+    $('conn').className='pill bad'; $('conn').textContent='offline';
+    log('state failed: '+e.message);
+  }
+}
+const fmtAge = s => s==null ? '—' : s<90 ? s+'s ago' : Math.round(s/60)+'m ago';
+
+async function toggleOrder(i, action){
+  try{ await api('/api/orders/toggle',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({index:i,action})});
+    log(`order ${i} ${action}d`); refresh();
+  }catch(e){ log('order change failed: '+e.message) }
+}
+async function alarmAction(action){
+  try{ const r = await api('/api/alarm',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action})}); log(r.message); refresh();
+  }catch(e){ log('alarm failed: '+e.message) }
+}
+
+/* ---------- browse & buy ---------- */
+async function loadCinemas(){
+  const {cinemas} = await api('/api/cinemas');
+  $('loc').innerHTML = '<option value="">Cinema…</option>' +
+    cinemas.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+}
+async function loadDates(){
+  const loc = $('loc').value; reset('date');
+  if(!loc) return;
+  log('loading dates…');
+  const {dates} = await api('/api/dates?loc='+loc);
+  $('date').innerHTML = '<option value="">Date…</option>' +
+    dates.map(d=>`<option value="${d.date}">${d.label} (${d.movies})</option>`).join('');
+  $('date').disabled = false;
+}
+async function loadMovies(){
+  const loc=$('loc').value, date=$('date').value; reset('movie');
+  if(!date) return;
+  const {movies} = await api(`/api/movies?loc=${loc}&date=${date}`);
+  $('movie').innerHTML = '<option value="">Movie…</option>' +
+    movies.map(m=>`<option value="${m.id}">${m.title}</option>`).join('');
+  $('movie').disabled = false;
+}
+async function loadShows(){
+  const loc=$('loc').value, date=$('date').value, movie=$('movie').value; reset('show');
+  if(!movie) return;
+  log('loading showtimes + seat counts…');
+  const {shows} = await api(`/api/shows?loc=${loc}&date=${date}&movie=${movie}&counts=1`);
+  $('show').innerHTML = '<option value="">Showtime…</option>' + shows.map(s=>{
+    const seats = s.free==null?'?':(s.free===0?'SOLD OUT':`${s.free} left`);
+    return `<option value="${s.program}" data-time="${s.time}">${s.time} · ${s.hall} ${s.type} · ৳${s.price??'?'} · ${seats}</option>`;
+  }).join('');
+  $('show').disabled = false;
+  log(`${shows.length} showtimes`);
+}
+async function loadSeats(){
+  const loc=$('loc').value, program=$('show').value;
+  SEL=[]; $('seatwrap').innerHTML=''; $('bookbtn').disabled=true; $('selinfo').textContent='';
+  if(!program) return;
+  log('loading seat map…');
+  const d = await api(`/api/seats?loc=${loc}&program=${program}`);
+  SEATS = d.rows;
+  CTX = {loc, program,
+         movie: $('movie').selectedOptions[0].textContent,
+         date: $('date').value,
+         time: $('show').selectedOptions[0].dataset.time};
+  drawSeats();
+  log(`${d.free}/${d.total} seats free`);
+}
+function drawSeats(){
+  const cols = SEATS.flatMap(r=>r.seats.map(s=>s.col));
+  const min = Math.min(...cols), max = Math.max(...cols);
+  let html = '<div class="seatmap">';
+  for(const r of SEATS){
+    html += '<div class="srow">';
+    const by = {}; r.seats.forEach(s=>by[s.col]=s);
+    for(let c=min;c<=max;c++){
+      const s = by[c];
+      if(!s){ html += '<div class="seat gap"></div>'; continue; }
+      const cls = SEL.includes(s.title) ? 'sel' : (s.free ? 'free' : 'taken');
+      const click = s.free ? `onclick="pick('${s.title}')"` : '';
+      html += `<div class="seat ${cls}" ${click}>${s.title.replace(/^[A-Za-z]+/,'')}</div>`;
+    }
+    html += '</div>';
+  }
+  html += '<div class="screen"></div><div class="screenlbl">SCREEN</div></div>';
+  $('seatwrap').innerHTML = html;
+}
+function pick(t){
+  const i = SEL.indexOf(t);
+  if(i>=0) SEL.splice(i,1); else { if(SEL.length>=10) return; SEL.push(t); }
+  drawSeats();
+  $('bookbtn').disabled = !SEL.length;
+  $('selinfo').textContent = SEL.length ? SEL.join(', ') : '';
+}
+async function suggest(){
+  if(!$('show').value) return log('pick a showtime first');
+  const d = await api(`/api/seats?loc=${$('loc').value}&program=${$('show').value}&suggest=2`);
+  if(!d.suggested.length) return log('no adjacent pair available');
+  SEL = d.suggested; drawSeats();
+  $('bookbtn').disabled=false; $('selinfo').textContent = SEL.join(', ');
+  log('suggested '+SEL.join(', '));
+}
+async function book(){
+  if(!SEL.length) return;
+  if(!confirm(`Book ${SEL.join(', ')}?\n\nThis holds real seats and creates a payment link you must pay within ~2 minutes.`)) return;
+  $('bookbtn').disabled = true; log('booking '+SEL.join(', ')+'…');
+  try{
+    const r = await api('/api/book',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...CTX, seats:SEL})});
+    log('BOOKED — payment link issued');
+    toast(`<b>🎟️ Seats reserved:</b> ${r.seats.join(', ')}<br><br>
+           <a href="${r.payment_url}" target="_blank">${r.payment_url}</a><br>
+           <span class="muted">Pay within ~2 minutes or the hold expires.</span>`, 120000);
+    speak('Seats reserved. Pay now.');
+  }catch(e){ log('booking failed: '+e.message); alert('Booking failed: '+e.message); }
+  $('bookbtn').disabled = false; loadSeats();
+}
+function reset(from){
+  const order=['date','movie','show'], i=order.indexOf(from);
+  order.slice(i).forEach(id=>{ $(id).innerHTML=`<option>${id}…</option>`; $(id).disabled=true; });
+  $('seatwrap').innerHTML=''; SEL=[]; $('bookbtn').disabled=true; $('selinfo').textContent='';
+}
+
+/* ---------- commands ---------- */
+async function sendCmd(text){
+  if(!text || !text.trim()) return;
+  $('cmd').value=''; log('▶ '+text);
+  // Availability scans hit a slow API; without this the console just sat
+  // silent and looked broken.
+  $('said').textContent = '⏳ working…';
+  const tick = setTimeout(()=>log('  …still working (seat lookups are slow)'), 6000);
+  try{
+    const r = await api('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({text})});
+    log(r.detail || r.speak);
+    speak(r.speak);
+    if(r.data && r.data.refresh) refresh();
+  }catch(e){ log('command failed: '+e.message); speak('That failed.'); }
+  finally{ clearTimeout(tick); $('said').textContent=''; }
+}
+
+/* ---------- voice output ---------- */
+/* getVoices() is empty on first call — voices load async, which is why the
+   earlier build always fell back to the default female voice. Wait for
+   voiceschanged, then prefer a British male (Daniel) for the JARVIS tone. */
+let VOICES = [], VOICE = null;
+const JARVIS_PREF = [
+  /daniel/i,                       // macOS en-GB male — the JARVIS voice
+  /arthur|oliver|graham|malcolm/i, // other en-GB males
+  /google uk english male/i,
+  /\ben[-_]gb\b.*male|male.*\ben[-_]gb\b/i,
+];
+function loadVoices(){
+  VOICES = speechSynthesis.getVoices() || [];
+  if(!VOICES.length) return;
+  const saved = localStorage.getItem('jarvisVoice');
+  VOICE = (saved && VOICES.find(v=>v.name===saved)) || null;
+  if(!VOICE){
+    for(const re of JARVIS_PREF){
+      VOICE = VOICES.find(v=>re.test(v.name) && /^en/i.test(v.lang));
+      if(VOICE) break;
+    }
+  }
+  if(!VOICE) VOICE = VOICES.find(v=>/^en[-_]GB/i.test(v.lang)) || VOICES[0];
+  const sel = $('voicesel');
+  sel.innerHTML = VOICES.filter(v=>/^en/i.test(v.lang))
+    .map(v=>`<option ${v.name===VOICE.name?'selected':''}>${v.name} (${v.lang})</option>`).join('');
+  log('voice: '+VOICE.name+' ('+VOICE.lang+')');
+}
+function setVoice(label){
+  const name = label.replace(/\s*\([^)]*\)\s*$/,'');
+  VOICE = VOICES.find(v=>v.name===name) || VOICE;
+  localStorage.setItem('jarvisVoice', VOICE.name);
+  testVoice();
+}
+function testVoice(){ speak('Good evening. Jarvis online and standing by.'); }
+
+/* Declared here because both speak() and the capture loop read it; leaving it
+   undeclared threw "speaking is not defined" on every loop iteration. */
+let speaking = false;
+
+function speak(text){
+  if(!text || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  if(VOICE) u.voice = VOICE;
+  u.lang = (VOICE && VOICE.lang) || 'en-GB';
+  u.rate = 0.98;   // measured, unhurried
+  u.pitch = 0.75;  // lower for the JARVIS timbre
+  // The capture loop skips recording while this is true, so JARVIS never
+  // transcribes its own voice back as a command.
+  speaking = true;
+  const done = ()=>{ speaking = false; };
+  u.onend = done;
+  u.onerror = done;
+  setTimeout(done, 15000);          // safety net if onend never fires
+  speechSynthesis.speak(u);
+}
+if(window.speechSynthesis){
+  speechSynthesis.onvoiceschanged = loadVoices;
+  loadVoices();
+  setTimeout(loadVoices, 400);   // Safari sometimes never fires the event
+}
+
+/* ---------- voice input (local, offline) ----------
+   The browser's SpeechRecognition streams audio to Google and returns
+   `network` on this machine, so it is not used at all. Instead: capture
+   short chunks with MediaRecorder and POST them to the bot, which runs
+   Whisper locally. No internet, and it learns how you speak. */
+let stream=null, recorder=null, listening=false, awake=false, wakeTimer=null;
+let busy=false, chunkTimer=null;
+const CHUNK_MS = 3500;          // utterance window
+let trainMode = null;           // when set, the next clip trains that label
+
+function setAwake(on){
+  awake = on;
+  $('orb').classList.toggle('live', on);
+  if(on) $('said').textContent = '🟣 Awake — say your command…';
+  clearTimeout(wakeTimer);
+  if(on) wakeTimer = setTimeout(()=>{ setAwake(false); $('said').textContent=''; }, 12000);
+}
+
+async function diagnose(){
+  const secure = window.isSecureContext;
+  const md = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const mr = typeof MediaRecorder !== 'undefined';
+  let perm='unknown';
+  try{ if(navigator.permissions){
+        perm = (await navigator.permissions.query({name:'microphone'})).state; } }catch{}
+  let prof = {samples:0, wake_aliases:[], commands:{}, model:'—'};
+  try{ prof = await api('/api/voice/profile'); }catch{}
+  const ok=b=>b?'ok':'bad';
+  $('diag').innerHTML = `
+    <div class="row"><span class="k">Recognition</span>
+      <span class="pill ok">local Whisper (${prof.model})</span></div>
+    <div class="row"><span class="k">Microphone API</span>
+      <span class="pill ${ok(md&&mr)}">${md&&mr?'available':'unavailable'}</span></div>
+    <div class="row"><span class="k">Secure context</span>
+      <span class="pill ${ok(secure)}">${secure?'yes':'NO — use localhost'}</span></div>
+    <div class="row"><span class="k">Mic permission</span>
+      <span class="pill ${perm==='granted'?'ok':perm==='denied'?'bad':'warn'}">${perm}</span></div>
+    <div class="row"><span class="k">Voice profile</span>
+      <span class="v">${prof.samples} samples · ${(prof.wake_aliases||[]).length} wake variants</span></div>
+    ${(prof.wake_aliases||[]).length ? `<div class="muted">Hears your “Jarvis” as:
+       ${prof.wake_aliases.join(', ')}</div>` : ''}
+    ${!secure ? `<div class="muted">⚠️ The mic needs <b>localhost</b> or https.
+       Open <b>http://localhost:8808</b> on the Mac.</div>` : ''}`;
+}
+
+async function requestMic(){
+  try{
+    const s = await navigator.mediaDevices.getUserMedia({audio:true});
+    s.getTracks().forEach(t=>t.stop());
+    log('microphone permission granted');
+  }catch(e){
+    log('microphone denied: '+e.name);
+    alert('Microphone blocked: '+e.name+'\n\nAllow it via the address-bar icon.');
+  }
+  diagnose();
+}
+
+function pickMime(){
+  for(const m of ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg'])
+    if(MediaRecorder.isTypeSupported(m)) return m;
+  return '';
+}
+
+async function captureClip(ms){
+  /* Record one clip and return it as a Blob. A fresh recorder per clip keeps
+     each POST a self-contained, decodable file. */
+  const mime = pickMime();
+  const chunks = [];
+  const r = new MediaRecorder(stream, mime ? {mimeType:mime} : undefined);
+  r.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+  const done = new Promise(res => r.onstop = res);
+  r.start();
+  await new Promise(res => setTimeout(res, ms));
+  try{ r.stop(); }catch{}
+  await done;
+  return new Blob(chunks, {type: mime || 'audio/webm'});
+}
+
+async function listenLoop(){
+  while(listening){
+    try{
+      if(speaking){ await new Promise(r=>setTimeout(r,300)); continue; }
+      const blob = await captureClip(CHUNK_MS);
+      if(!listening) break;
+      if(blob.size < 1200){ continue; }           // silence
+      busy = true;
+      const fd = new FormData();
+      fd.append('audio', blob, 'clip.webm');
+      fd.append('awake', awake ? '1' : '0');
+      const r = await fetch('/api/listen', {method:'POST', body:fd});
+      busy = false;
+      if(!r.ok){ log('listen failed: HTTP '+r.status); continue; }
+      const d = await r.json();
+      if(d.heard) $('said').textContent = (d.wake?'🟣 ':'👂 ') + d.heard;
+      if(d.error){ log('listen error: '+d.error); continue; }
+      if(d.wake && !d.speak && !d.detail){ setAwake(true); continue; }
+      if(d.speak){
+        setAwake(false);
+        log('▶ '+(d.phrase || d.heard));
+        if(d.matched_intent) log(`  (matched trained phrase → “${d.matched_intent}”, ${d.match_score})`);
+        log(d.detail || d.speak);
+        speak(d.speak);
+        if(d.data && d.data.refresh) refresh();
+      }
+    }catch(e){
+      busy = false;
+      if(listening) log('listen loop: '+e.message);
+      await new Promise(r=>setTimeout(r,600));
+    }
+  }
+}
+
+async function toggleMic(){
+  if(listening){
+    listening = false;
+    try{ stream && stream.getTracks().forEach(t=>t.stop()); }catch{}
+    stream = null;
+    $('mic').classList.remove('on'); $('said').textContent=''; setAwake(false);
+    log('mic off');
+    return;
+  }
+  if(!window.isSecureContext){
+    alert('The microphone needs localhost or https.\n\nYou are on '+location.origin+
+          '.\nOpen http://localhost:8808 on the Mac.');
+    return;
+  }
+  if(typeof MediaRecorder === 'undefined'){
+    alert('This browser cannot record audio. Try Chrome or Safari.');
+    return;
+  }
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true}});
+  }catch(e){
+    log('mic failed: '+e.name);
+    alert('Microphone blocked ('+e.name+').');
+    diagnose(); return;
+  }
+  listening = true;
+  $('mic').classList.add('on');
+  log('🎙️ listening locally — say “Jarvis”');
+  diagnose();
+  listenLoop();
+}
+
+/* ---------- training ---------- */
+async function trainSample(label, seconds){
+  if(!window.isSecureContext) return alert('Open http://localhost:8808 to use the mic.');
+  let own = false;
+  if(!stream){
+    try{ stream = await navigator.mediaDevices.getUserMedia({audio:true}); own = true; }
+    catch(e){ return alert('Microphone blocked ('+e.name+').'); }
+  }
+  const btnLabel = label === 'wake' ? 'the wake word' : '“'+label+'”';
+  $('trainstatus').textContent = `🔴 Recording ${btnLabel}… speak now`;
+  const blob = await captureClip(seconds*1000);
+  $('trainstatus').textContent = '⏳ Transcribing…';
+  const fd = new FormData();
+  fd.append('audio', blob, 'clip.webm');
+  fd.append('label', label);
+  try{
+    const r = await fetch('/api/voice/train', {method:'POST', body:fd});
+    const d = await r.json();
+    if(d.error){ $('trainstatus').textContent = '⚠️ '+d.error; }
+    else{
+      $('trainstatus').textContent = `✅ heard “${d.heard}” — ${d.message}`;
+      log('trained ['+label+'] heard: '+d.heard);
+    }
+  }catch(e){ $('trainstatus').textContent = '⚠️ '+e.message; }
+  if(own){ try{ stream.getTracks().forEach(t=>t.stop()); }catch{}; stream=null; }
+  diagnose();
+}
+
+async function resetProfile(){
+  if(!confirm('Erase the learned voice profile?')) return;
+  await fetch('/api/voice/profile', {method:'DELETE'});
+  $('trainstatus').textContent = 'Profile cleared.';
+  diagnose();
+}
+
+/* ---------- boot ---------- */
+loadCinemas().catch(e=>log('cinemas failed: '+e.message));
+refresh(); setInterval(refresh, 20000);
+diagnose();
+</script>
+</body>
+</html>

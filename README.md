@@ -1,0 +1,158 @@
+# Cineplex Bot
+
+A Telegram bot that browses [Star Cineplex](https://ticket.cineplexbd.com)
+(Bangladesh), shows live seat availability, renders the seat plan as an image,
+and drives the checkout flow far enough that all you have to do is pay.
+
+It also watches for tickets that aren't on sale yet and grabs them the moment
+they are — which is the part it actually exists for. Star Cineplex releases a
+date's showtimes without announcement, popular shows sell out in minutes, and
+refreshing the site by hand at 3am is a bad plan.
+
+Runs on macOS under `launchd`. Everything is local; there is no server.
+
+---
+
+## What it does
+
+**Browse and book, in Telegram**
+
+- All 9 cinemas → films → showtimes, each annotated with how many seats are
+  actually free (fetched in parallel, so the list appears in about a second).
+- The seat plan rendered as an image, laid out and coloured to match the
+  official site — the same row letters, aisles, and class bands.
+- Pick seats, and Playwright drives the real checkout in a headless browser and
+  hands back the payment link. It stops at payment. It never pays.
+
+**Standing orders**
+
+Describe a ticket that doesn't exist yet — *Shimanto Shambhar, 3 August, after
+2pm, four consecutive middle seats* — and the bot polls until it does, then
+books it. Each order can name fallback seat blocks and a preferred hall class;
+if the first block is taken mid-checkout it tries the next one inside the same
+browser session rather than starting over.
+
+**Radar and alerts**
+
+- New films appearing on the portal → iMessage.
+- Seats opening for a film you're watching → iMessage digest.
+- An audible alarm (`afplay` + spoken announcement) that repeats until you run
+  `/quiet`, for the case where the tickets go live while you're asleep.
+
+**Staying alive**
+
+`launchd` restarts the bot if it dies. `watchdog.py` runs separately and checks
+the heartbeat file the bot writes, so it can tell the difference between *dead*,
+*hung*, and *running but the jobs have stalled* — and iMessages you about it.
+The bot crashing silently is the one failure mode that costs you the ticket.
+
+**Dashboard and voice**
+
+`dashboard.py` serves a control panel on <http://localhost:8808> — system state,
+standing orders, a clickable seat map, and a console. It includes a voice
+assistant with a "Jarvis" wake word, using `faster-whisper` locally rather than
+the browser's speech API, which streams audio to Google and is unusable offline.
+
+## Commands
+
+| Command | |
+| --- | --- |
+| `/start` | open the browse-and-book menu |
+| `/cancel` | abandon the current selection |
+| `/quiet` | silence a firing alarm |
+| `/testalarm` | check the alarm actually makes noise |
+
+Most interaction is inline buttons rather than typed commands.
+
+---
+
+## Setup
+
+```sh
+git clone https://github.com/<you>/cineplex-bot.git
+cd cineplex-bot
+
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
+./venv/bin/playwright install chromium
+
+cp config.example.py config.py   # then fill it in
+```
+
+`config.py` needs, at minimum, a bot token from
+[@BotFather](https://t.me/BotFather) and your own Telegram user id. Every field
+is commented in `config.example.py`.
+
+Booking also needs a logged-in Cineplex session:
+
+```sh
+./venv/bin/python save_login.py   # opens a browser; log in; session saved to login.json
+```
+
+`login.json` holds live session cookies and is gitignored. It expires — rerun
+`refresh_login.py` when checkout starts failing at the login step.
+
+For voice, also `brew install ffmpeg`.
+
+### Run it
+
+```sh
+./venv/bin/python -u telegram_bot.py
+```
+
+### Run it permanently
+
+```sh
+cp launchd/*.plist ~/Library/LaunchAgents/
+# edit both files: replace /Users/YOURNAME with your home directory
+launchctl load ~/Library/LaunchAgents/com.erfanul.cineplexbot.plist
+launchctl load ~/Library/LaunchAgents/com.erfanul.cineplexbot-watchdog.plist
+```
+
+`KeepAlive` restarts it on any exit; `ThrottleInterval` keeps a crash loop from
+hammering Cineplex. Logs go to `bot.log`, rotated at 5 MB.
+
+Note that `launchd` gives the process `PATH=/usr/bin:/bin:/usr/sbin:/sbin`,
+which excludes Homebrew — anything from `/opt/homebrew/bin` has to be resolved
+absolutely, as `voice.py` does for `ffmpeg`.
+
+---
+
+## Layout
+
+| File | |
+| --- | --- |
+| `telegram_bot.py` | the bot: UI, API client, seat rendering, checkout, standing orders, radar, alarm |
+| `dashboard.py` | aiohttp control panel on `:8808`, running in the bot's own event loop |
+| `voice.py` | offline speech recognition and the learned voice profile |
+| `static/index.html` | the dashboard front-end |
+| `watchdog.py` | separate process; detects down / hung / stalled and alerts |
+| `save_login.py`, `refresh_login.py` | capture and renew the Cineplex session |
+| `launchd/` | the two `launchd` agents |
+
+## Notes on the site
+
+Things that cost time to discover and are worth knowing before changing the
+automation:
+
+- It's a single-page kiosk. The URL never changes during checkout, so URL
+  assertions are useless as progress checks — assert on visible state instead.
+- Waiting for `state="attached"` and clicking with `force=True` will happily
+  click invisible elements and report success while booking nothing. Wait for
+  *visible*, and check a post-condition after every step.
+- The API returns HTTP 200 with an error **string** in `data` where a list or
+  object is expected. Type-check before indexing.
+- `/get-seat` takes ~5s and rejects requests when the site is busy. Concurrency
+  is capped at 5.
+- A held seat is released after roughly two minutes. Checkout takes ~40s, so
+  there is not much room.
+- "Hall 2 (Royal)" reports `screenTypeName = VIP`. Match on `screenTitle`.
+
+## Scope
+
+It stops at the payment page — it does not pay, and it does not store card
+details. Standing orders are the only thing that acts without you, they're
+capped per sweep, and both were shipped disabled.
+
+Rate limits are respected. Don't raise the concurrency cap; a ticketing site
+for one chain of cinemas in one city is not built for it.

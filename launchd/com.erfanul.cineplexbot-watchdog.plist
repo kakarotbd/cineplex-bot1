@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.erfanul.cineplexbot-watchdog</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/YOURNAME/cineplex-bot/venv/bin/python</string>
+        <string>watchdog.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/YOURNAME/cineplex-bot</string>
+
+    <!-- Every 10 minutes. Checks the bot's heartbeat, not just its pulse. -->
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/YOURNAME/cineplex-bot/watchdog.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOURNAME/cineplex-bot/watchdog.log</string>
+</dict>
+</plist>

@@ -1,0 +1,36 @@
+# ---- secrets: never commit these -------------------------------------------
+# bot token + Gmail app password. See config.example.py
+config.py
+config.py.save
+# Playwright storage state: live session cookies
+login.json
+# old config notes; they contain tokens
+*.rtf
+
+# ---- runtime state ----------------------------------------------------------
+heartbeat.json
+.watchdog_state.json
+voice_profile.json
+voice_samples/
+nsu_result_cache/
+*.log
+*.log.*
+
+# ---- environment ------------------------------------------------------------
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# ---- scratch: one-off probes, superseded by telegram_bot.py -----------------
+monitor.py
+cineplex_monitor.py
+debug_api.py
+record_network.py
+network_test.py
+inspect_dropdown.py
+inspect_locations.py
+inspect_ticket_site.py
+test.py
+test_playwright.py
+test_saved_login.py

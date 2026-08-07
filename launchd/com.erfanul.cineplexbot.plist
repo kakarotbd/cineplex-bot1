@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.erfanul.cineplexbot</string>
+
+    <!-- Wrapped in a shell so the log can be rotated at startup; launchd's
+         StandardOutPath appends forever and once filled the disk. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>cd /Users/YOURNAME/cineplex-bot &amp;&amp; [ -f bot.log ] &amp;&amp; [ $(wc -c &lt; bot.log) -gt 5000000 ] &amp;&amp; mv -f bot.log bot.log.1; exec ./venv/bin/python -u telegram_bot.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/YOURNAME/cineplex-bot</string>
+
+    <!-- Start at login and restart on any exit, so a crash cannot leave the
+         standing orders unwatched. -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <!-- Back off between restarts so a crash-loop doesn't hammer Cineplex. -->
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/YOURNAME/cineplex-bot/bot.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOURNAME/cineplex-bot/bot.log</string>
+</dict>
+</plist>
