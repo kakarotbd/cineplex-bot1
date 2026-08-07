@@ -3,8 +3,9 @@
 Your laptop sleeps. A ticket drop doesn't care. This puts things on an
 always-free VM so they keep running.
 
-Two clouds are covered: **Google Cloud** (the recommended free option) and
-**Oracle**. Read the two limitations at the bottom before you rely on either.
+Three clouds are covered: **Google Cloud** (free forever, US only), **AWS**
+(free 12 months, Singapore/Mumbai), and **Oracle** (free forever, bigger box).
+Read the two limitations at the bottom before you rely on any of them.
 
 ---
 
@@ -60,6 +61,62 @@ docker compose logs -f public-watch
 Your public site is then `http://<vm-ip>:8080`. The booking bot keeps running
 on your Mac, untouched — nothing to stop, no 409, because the watch site
 doesn't touch Telegram.
+
+---
+
+## AWS — free `t2.micro` in Singapore (12 months)
+
+Free for **12 months**, then it starts charging — set a calendar reminder.
+Closest free region to Cineplex, so it's the pick if you want the watch site
+(or later, booking) near Bangladesh. Same **1 GB RAM** as the others, so the
+two rules still hold: **watch site only** here, and **add swap**.
+
+**Launch the instance** — EC2 → Launch instance, with the region selector
+top-right set to **Asia Pacific (Singapore) `ap-southeast-1`** (or Mumbai
+`ap-south-1`, a touch closer):
+
+| Setting | Value |
+| --- | --- |
+| AMI | **Ubuntu Server 24.04 LTS** |
+| Instance type | **`t2.micro`** (Free tier eligible) |
+| Key pair | create one, **download the `.pem`** |
+| Storage | 30 GB gp3 (free allowance) |
+| Security group | allow **SSH 22** (your IP) and **TCP 8080** (0.0.0.0/0) |
+
+Do **not** open 8808 — the dashboard is unauthenticated and stays private.
+
+**On the box** (`ssh -i your-key.pem ubuntu@<public-ip>`):
+
+```sh
+# swap first — 1 GB alone will OOM-kill Chromium
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER && exec su - $USER
+```
+
+Copy the code up and start **only** the watch service:
+
+```sh
+# from your Mac:
+rsync -av -e "ssh -i your-key.pem" --exclude venv --exclude __pycache__ \
+      --exclude '*.log' ~/cineplex-bot/ ubuntu@<public-ip>:~/cineplex-bot/
+
+# on the instance:
+cd ~/cineplex-bot && echo '[]' > watches.json
+export PUBLIC_BASE_URL="http://<public-ip>:8080"
+docker compose up -d --build public-watch
+docker compose logs -f public-watch
+```
+
+Public site: `http://<public-ip>:8080`. The booking bot stays on your Mac —
+nothing to stop, no Telegram conflict.
+
+If you later want a stable address, an Elastic IP is free *while attached* to a
+running instance (AWS charges for unattached ones — so release it if you tear
+the box down).
 
 ---
 
