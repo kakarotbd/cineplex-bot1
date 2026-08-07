@@ -1413,11 +1413,19 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
             # Guest login: the site shows LOGIN / GUEST LOGIN before it will
             # let you browse. Click GUEST LOGIN so the booking runs on a
             # throwaway guest account, never the owner's.
-            if guest:
+            async def do_guest_login():
                 try:
-                    await page.get_by_text("GUEST LOGIN", exact=False).first.click(timeout=15000)
+                    btn = page.get_by_text("GUEST LOGIN", exact=False).first
+                    await btn.click(timeout=15000)
+                    # Let the guest session establish and the app fetch its
+                    # location list before anything touches the dropdown —
+                    # clicking too early is what left it "never loaded".
+                    await page.wait_for_timeout(3500)
                 except Exception as e:
                     logger.warning(f"guest login click failed: {e}")
+
+            if guest:
+                await do_guest_login()
 
             await page.locator(".theater_location").wait_for(state="visible", timeout=30000)
 
@@ -1451,6 +1459,10 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
                         )
                         await page.goto("https://ticket.cineplexbd.com/home",
                                         wait_until="domcontentloaded")
+                        # A plain reload logs a guest back out, so re-do the
+                        # guest login or the retry is guaranteed to fail too.
+                        if guest:
+                            await do_guest_login()
                         await page.locator(".theater_location").wait_for(
                             state="visible", timeout=30000)
                 # Post-condition: the header now names the chosen cinema.

@@ -355,8 +355,7 @@ async function showSeatMap(pid, el){
 
   const nCols = data.colMax - data.colMin + 1;
   const gridCols = `24px repeat(${nCols}, minmax(30px, 1fr))`;
-  let html = `<div class="screen-lbl">SCREEN</div><div class="screen"></div>
-    <div class="legend"><span><i style="background:#cfe8ff"></i>available</span>
+  let html = `<div class="legend"><span><i style="background:#cfe8ff"></i>available</span>
       <span><i style="background:#4a9eff"></i>selected</span>
       <span><i style="background:#2a3140"></i>taken</span></div>
     <div class="seatgrid">`;
@@ -372,7 +371,10 @@ async function showSeatMap(pid, el){
     }
     html += `</div>`;
   }
-  html += `</div><div id="selbar"></div>`;
+  // Front rows are at the bottom of the grid, so the screen sits below them —
+  // matching the real auditorium (and Cineplex's own plan).
+  html += `</div><div class="screen"></div><div class="screen-lbl">SCREEN</div>
+           <div id="selbar"></div>`;
   $('seatarea').innerHTML = html;
   $('seatarea').querySelectorAll('.seat.free').forEach(el=>{
     el.onclick=()=>toggleSeat(el);
