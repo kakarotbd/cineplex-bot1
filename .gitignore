@@ -8,6 +8,9 @@ login.json.bak
 login.json.*
 # the live Cineplex auth token the bot publishes for the watch site
 session_headers.json
+# allow-listed booking users — password hashes + access tokens
+users.json
+users.json.tmp
 # old config notes; they contain tokens
 *.rtf
 

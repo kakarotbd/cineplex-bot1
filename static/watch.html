@@ -126,6 +126,33 @@
   </div>
 </div>
 
+<!-- login modal -->
+<div id="modal" style="display:none;position:fixed;inset:0;background:#000a;z-index:50;
+     align-items:center;justify-content:center;padding:1rem">
+  <div class="card" style="max-width:22rem;width:100%">
+    <h1 style="font-size:1.2rem;margin:0 0 .8rem" id="modaltitle">Sign in to book</h1>
+    <label>Username <span class="hint">(admins: leave blank or "admin")</span></label>
+    <input id="li_user" autocomplete="username" placeholder="username">
+    <label>Password</label>
+    <input id="li_pass" type="password" autocomplete="current-password" placeholder="password">
+    <button id="li_go">Sign in</button>
+    <div id="li_msg" class="msg"></div>
+    <p class="hint" style="text-align:center;margin-top:1rem"><span id="li_close" style="cursor:pointer">Cancel</span></p>
+  </div>
+</div>
+
+<!-- admin: manage users -->
+<div id="usersPanel" class="card hidden" style="margin-top:1rem">
+  <h1 style="font-size:1.1rem;margin:0 0 .6rem">👥 Who can book</h1>
+  <p class="hint" style="margin-top:0">Only people you add here can reserve. Remove anyone to revoke instantly.</p>
+  <div class="row">
+    <div><input id="nu_user" placeholder="new username"></div>
+    <div><input id="nu_pass" placeholder="their password"></div>
+  </div>
+  <button id="nu_add" style="margin-top:.7rem">Add user</button>
+  <div id="usersList" style="margin-top:1rem"></div>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 const j = async u => (await fetch(u)).json();
@@ -137,34 +164,82 @@ const _params = new URLSearchParams(location.search);
 if(_params.get('key')){ localStorage.setItem('bookKey', _params.get('key')); }
 window._bookKey = localStorage.getItem('bookKey') || '';
 
-/* Admin login: password -> booking key, stored on this device. */
+/* Sign-in: username+password -> booking key, stored on this device.
+   Admin also gets a manage-users panel. */
+window._isAdmin = localStorage.getItem('isAdmin')==='1';
+window._who = localStorage.getItem('who')||'';
+
 function paintAdmin(){
   const a=document.getElementById('admin');
   if(!a) return;
-  if(window._bookKey){ a.textContent='🔓 Admin ✓ (log out)'; a.style.color='var(--ok)'; }
-  else{ a.textContent='🔒 Admin'; a.style.color='var(--muted)'; }
+  if(window._bookKey){
+    a.textContent = (window._isAdmin?'🔓 admin':'🔓 '+window._who)+' · log out';
+    a.style.color='var(--ok)';
+  }else{ a.textContent='🔒 Sign in'; a.style.color='var(--muted)'; }
+  const up=$('usersPanel'); if(up) up.classList.toggle('hidden', !window._isAdmin);
+  if(window._isAdmin) loadUsers();
 }
-async function adminClick(){
-  if(window._bookKey){                       // logged in -> log out
-    if(confirm('Log out of admin (disable booking on this device)?')){
-      localStorage.removeItem('bookKey'); window._bookKey='';
-      paintAdmin(); if(typeof renderSelbar==='function') renderSelbar();
-    }
-    return;
-  }
-  const pw=prompt('Admin password:'); if(!pw) return;
+function logout(){
+  localStorage.removeItem('bookKey'); localStorage.removeItem('isAdmin'); localStorage.removeItem('who');
+  window._bookKey=''; window._isAdmin=false; window._who='';
+  paintAdmin(); if(typeof renderSelbar==='function') renderSelbar();
+}
+function openLogin(){
+  if(window._bookKey){ if(confirm('Log out on this device?')) logout(); return; }
+  $('li_msg').className='msg'; $('li_user').value=''; $('li_pass').value='';
+  $('modal').style.display='flex'; $('li_user').focus();
+}
+async function doLogin(){
+  const u=$('li_user').value.trim(), p=$('li_pass').value;
+  const msg=$('li_msg'); msg.className='msg';
   try{
-    const r=await fetch('/api/admin-login',{method:'POST',
-      headers:{'content-type':'application/json'},body:JSON.stringify({password:pw})});
+    const r=await fetch('/api/admin-login',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({username:u, password:p})});
     const d=await r.json();
     if(r.ok && d.ok && d.key){
-      localStorage.setItem('bookKey', d.key); window._bookKey=d.key;
+      localStorage.setItem('bookKey', d.key);
+      localStorage.setItem('isAdmin', d.admin?'1':'0');
+      localStorage.setItem('who', d.name||u||'user');
+      window._bookKey=d.key; window._isAdmin=!!d.admin; window._who=d.name||u;
+      $('modal').style.display='none';
       paintAdmin(); if(typeof renderSelbar==='function') renderSelbar();
-      alert('✅ Admin mode on — booking is unlocked on this device.');
-    }else{ alert('❌ '+(d.error||'Login failed.')); }
-  }catch(e){ alert('Network error.'); }
+    }else{ msg.className='msg err'; msg.textContent=d.error||'Login failed.'; }
+  }catch(e){ msg.className='msg err'; msg.textContent='Network error.'; }
 }
-document.getElementById('admin').onclick = adminClick;
+$('admin').onclick = openLogin;
+$('li_go').onclick = doLogin;
+$('li_pass').addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
+$('li_close').onclick = ()=>{ $('modal').style.display='none'; };
+
+/* admin: manage users */
+async function loadUsers(){
+  try{
+    const r=await fetch('/api/users',{headers:{'X-Book-Key':window._bookKey}});
+    const d=await r.json(); const list=$('usersList');
+    if(!d.users || !d.users.length){ list.innerHTML='<p class="hint">No users yet — add one above.</p>'; return; }
+    list.innerHTML = d.users.map(u=>`<div class="watch"><div class="w">${u.username}
+      <span class="sub">added ${u.added||''}</span></div>
+      <button class="mini" data-u="${u.username}">Remove</button></div>`).join('');
+    list.querySelectorAll('button').forEach(b=>b.onclick=()=>removeUser(b.dataset.u));
+  }catch(e){}
+}
+async function addUser(){
+  const u=$('nu_user').value.trim(), p=$('nu_pass').value;
+  const r=await fetch('/api/users',{method:'POST',
+    headers:{'content-type':'application/json','X-Book-Key':window._bookKey},
+    body:JSON.stringify({action:'add',username:u,password:p})});
+  const d=await r.json();
+  if(r.ok){ $('nu_user').value=''; $('nu_pass').value=''; loadUsers(); }
+  else alert(d.error||'Could not add user.');
+}
+async function removeUser(u){
+  if(!confirm('Remove '+u+'? They can no longer book.')) return;
+  await fetch('/api/users',{method:'POST',
+    headers:{'content-type':'application/json','X-Book-Key':window._bookKey},
+    body:JSON.stringify({action:'delete',username:u})});
+  loadUsers();
+}
+$('nu_add').onclick = addUser;
 paintAdmin();
 
 /* ---- tabs ---- */

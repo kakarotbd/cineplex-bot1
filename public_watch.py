@@ -359,29 +359,104 @@ BOOK_KEY = os.environ.get("BOOK_KEY", "")
 # Admins log in with this password and get booking unlocked for their browser.
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 
+import hashlib
+USERS_PATH = os.path.join(HERE, "users.json")
+
+def _hash(pw):
+    return hashlib.sha256(("cineplex-watch-salt::" + (pw or "")).encode()).hexdigest()
+
+def load_users():
+    try:
+        with open(USERS_PATH) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        log.error(f"users.json unreadable: {e}")
+        return {}
+
+def save_users(u):
+    tmp = USERS_PATH + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(u, fh, indent=2)
+    os.replace(tmp, USERS_PATH)
+
+def _valid_book_key(key):
+    """A booking key is valid if it's the admin key or a current user's token.
+    Because user tokens are read live, deleting a user revokes booking at once."""
+    if not key:
+        return False
+    if BOOK_KEY and key == BOOK_KEY:
+        return True
+    return any(u.get("token") == key for u in load_users().values())
+
+def _is_admin(request):
+    return bool(BOOK_KEY) and request.headers.get("X-Book-Key", "") == BOOK_KEY
+
 async def api_admin_login(request):
-    """Exchange the admin password for the booking key. On success the browser
-    stores the key and 'Book & pay' turns on; the password itself is never
-    stored client-side."""
+    """Unified login. Admin: username 'admin' + the admin password → the admin
+    key (can manage users AND book). Allow-listed user: their username +
+    password → their personal token (can book only). The password is never
+    stored client-side; only the returned token is."""
     try:
         body = await request.json()
     except Exception:
         return _json({"error": "bad request"}, 400)
-    if ADMIN_PASSWORD and body.get("password") == ADMIN_PASSWORD:
-        return _json({"ok": True, "key": BOOK_KEY})
-    return _json({"ok": False, "error": "Wrong password."}, 401)
+    username = (body.get("username") or "").strip().lower()
+    password = body.get("password") or ""
+
+    if username in ("", "admin"):
+        if ADMIN_PASSWORD and password == ADMIN_PASSWORD:
+            return _json({"ok": True, "key": BOOK_KEY, "admin": True, "name": "admin"})
+        return _json({"ok": False, "error": "Wrong admin password."}, 401)
+
+    u = load_users().get(username)
+    if u and u.get("pw") == _hash(password):
+        return _json({"ok": True, "key": u["token"], "admin": False, "name": username})
+    return _json({"ok": False, "error": "Wrong username or password."}, 401)
+
+async def api_users(request):
+    """Admin-only: list / add / remove allow-listed users."""
+    if not _is_admin(request):
+        return _json({"error": "admin only"}, 403)
+    if request.method == "GET":
+        users = load_users()
+        return _json({"users": [{"username": k, "added": v.get("added")}
+                                for k, v in sorted(users.items())]})
+    try:
+        body = await request.json()
+    except Exception:
+        return _json({"error": "bad request"}, 400)
+    action = body.get("action")
+    username = (body.get("username") or "").strip().lower()
+    users = load_users()
+    if action == "add":
+        password = body.get("password") or ""
+        if not username or username == "admin" or len(password) < 4:
+            return _json({"error": "Need a username (not 'admin') and a 4+ char password."}, 400)
+        users[username] = {"pw": _hash(password), "token": secrets.token_urlsafe(18),
+                           "added": datetime.now().strftime("%Y-%m-%d")}
+        save_users(users)
+    elif action == "delete":
+        users.pop(username, None)
+        save_users(users)
+    else:
+        return _json({"error": "bad action"}, 400)
+    return _json({"ok": True, "users": [{"username": k, "added": v.get("added")}
+                                        for k, v in sorted(users.items())]})
 
 async def api_book(request):
     """Reserve the picked seats and hand back the payment-gateway URL.
 
-    Gated by BOOK_KEY so the public can't trigger real holds (that would be an
-    abuse vector against Cineplex). The site can't drive a browser itself (a
-    second Playwright would exhaust the machine), so it forwards to the bot
-    process, which runs the guest checkout and returns an SSLCommerz link."""
-    key = request.headers.get("X-Book-Key", "")
-    if not BOOK_KEY or key != BOOK_KEY:
-        return _json({"error": "Auto-booking isn't enabled here. Use “Book on "
-                               "Cineplex” to reserve on Cineplex's own site."}, 403)
+    Booking is allow-listed: the caller must present the admin key or a current
+    user's token (see _valid_book_key). This keeps real holds off the open
+    internet — only people the admin added can trigger them. The site can't
+    drive a browser itself (a second Playwright would exhaust the machine), so
+    it forwards to the bot process, which runs the guest checkout and returns an
+    SSLCommerz link."""
+    if not _valid_book_key(request.headers.get("X-Book-Key", "")):
+        return _json({"error": "You're not signed in, or your access was removed. "
+                               "Ask the admin to add you, or use Cineplex directly."}, 403)
     ip = request.headers.get("X-Forwarded-For", request.remote or "?").split(",")[0].strip()
     if not _rate_ok(ip, limit=4, window=300):
         return _json({"error": "Too many booking attempts — wait a few minutes."}, 429)
@@ -688,6 +763,8 @@ def build_app():
     app.router.add_get("/api/seatmap", api_seatmap)
     app.router.add_post("/api/watch", api_watch)
     app.router.add_post("/api/admin-login", api_admin_login)
+    app.router.add_get("/api/users", api_users)
+    app.router.add_post("/api/users", api_users)
     app.router.add_post("/api/book", api_book)
     app.router.add_static("/static/", STATIC)
     return app
