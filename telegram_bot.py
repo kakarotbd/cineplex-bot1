@@ -1426,6 +1426,23 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
 
             if guest:
                 await do_guest_login()
+                # Pre-select the cinema in localStorage so the app loads with it
+                # already chosen — skipping Cineplex's flaky location dropdown,
+                # exactly how the saved-account session avoids it.
+                try:
+                    lheaders = read_published_session() or await get_valid_headers()
+                    lr = await safe_api_post(http(), f"{API_BASE}/get-location", lheaders, {})
+                    locobj = next((x for x in api_list(lr) if x.get("id") == loc_id), None)
+                    if locobj:
+                        ticket = json.dumps({"locationDetail": locobj,
+                                             "locationId": loc_id, "showDate": show_date})
+                        await page.evaluate("t => localStorage.setItem('ticketData', t)", ticket)
+                        await page.goto("https://ticket.cineplexbd.com/home",
+                                        wait_until="domcontentloaded")
+                        await page.wait_for_timeout(2500)
+                        logger.info(f"guest: pre-selected {locobj.get('locationTitle')}")
+                except Exception as e:
+                    logger.warning(f"guest location preseed failed: {e}")
 
             await page.locator(".theater_location").wait_for(state="visible", timeout=30000)
 
@@ -1459,10 +1476,6 @@ async def _run_checkout_locked(loc_id, loc_name, movie_title, show_date, show_ti
                         )
                         await page.goto("https://ticket.cineplexbd.com/home",
                                         wait_until="domcontentloaded")
-                        # A plain reload logs a guest back out, so re-do the
-                        # guest login or the retry is guaranteed to fail too.
-                        if guest:
-                            await do_guest_login()
                         await page.locator(".theater_location").wait_for(
                             state="visible", timeout=30000)
                 # Post-condition: the header now names the chosen cinema.

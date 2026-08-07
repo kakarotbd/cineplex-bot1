@@ -472,8 +472,11 @@ async def api_book(request):
     import aiohttp
     try:
         async with aiohttp.ClientSession() as s:
+            # Driving the whole guest checkout can take a couple of minutes; give
+            # it room so a slow-but-succeeding booking isn't cut off as "service
+            # unavailable" the way a 90s cap did.
             async with s.post(DASHBOARD_BOOK_URL, json=body,
-                              timeout=aiohttp.ClientTimeout(total=90)) as r:
+                              timeout=aiohttp.ClientTimeout(total=170)) as r:
                 data = await r.json()
                 return _json(data, r.status)
     except Exception as e:
