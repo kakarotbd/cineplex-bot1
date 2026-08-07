@@ -328,11 +328,28 @@ async def get_valid_headers(force_refresh=False):
 
         page.on("request", handle_request)
         try:
-            await page.goto("https://ticket.cineplexbd.com/home", wait_until="networkidle")
-            for _ in range(10):
+            # NOT networkidle: this site keeps a background connection open
+            # (analytics / long-poll), so it never goes idle and goto would
+            # time out at 30s — before the token XHR we actually want fires.
+            # Wait only for the document, then poll for the captured token,
+            # and reload once if the first load didn't trigger it. This is the
+            # difference between the fetch working close to the site and timing
+            # out from a distant server.
+            await page.goto("https://ticket.cineplexbd.com/home",
+                            wait_until="domcontentloaded", timeout=45000)
+            for attempt in range(2):
+                for _ in range(40):                 # up to ~20s per attempt
+                    if "authorization" in captured:
+                        break
+                    await asyncio.sleep(0.5)
                 if "authorization" in captured:
                     break
-                await asyncio.sleep(0.5)
+                if attempt == 0:
+                    logger.info("token not seen yet — reloading once…")
+                    try:
+                        await page.reload(wait_until="domcontentloaded", timeout=45000)
+                    except Exception:
+                        pass
         except Exception as e:
             logger.warning(f"Error fetching headers: {e}")
 
