@@ -24,13 +24,40 @@ Runs on macOS under `launchd`. Everything is local; there is no server.
 - Pick seats, and Playwright drives the real checkout in a headless browser and
   hands back the payment link. It stops at payment. It never pays.
 
-**Standing orders**
+**Standing orders — the main event**
 
 Describe a ticket that doesn't exist yet — *Shimanto Shambhar, 3 August, after
 2pm, four consecutive middle seats* — and the bot polls until it does, then
 books it. Each order can name fallback seat blocks and a preferred hall class;
 if the first block is taken mid-checkout it tries the next one inside the same
 browser session rather than starting over.
+
+Send `/watch` and it walks you through it: cinema → film → date → earliest
+showtime → how many seats → which seats. Every step works for a show that isn't
+listed yet, which is the whole point — you can type a film the site has never
+heard of and pick a date three weeks out that hasn't been published. The order
+sits on a 2-minute timer until reality catches up with it.
+
+```
+🎯 STANDING ORDER
+Cinema › Movie › Date › Time › Seats › Confirm
+
+📍 Shimanto Shambhar
+🎬 avatar fire and ash
+📅 Fri 19 Dec
+🕒 after 06:00 PM
+💺 3 together · not rows A/B/C
+🤖 books automatically
+```
+
+`/orders` lists them with pause, resume and delete. Orders made this way are
+saved to `orders.json` and restored on restart — a standing order that
+evaporated when launchd bounced the process would be worse than not having one,
+because you'd still be counting on it.
+
+Seats can be "best available near the middle", "best but never rows A–C", or an
+exact block with a fallback: `K09,K10,K11,K12 / L09,L10,L11,L12`. Each order is
+either auto-booking or alert-only, chosen at the confirm step.
 
 **Radar and alerts**
 
@@ -58,6 +85,8 @@ the browser's speech API, which streams audio to Google and is unusable offline.
 | Command | |
 | --- | --- |
 | `/start` | open the browse-and-book menu |
+| `/watch` | place a standing order for tickets that aren't on sale yet |
+| `/orders` | list standing orders; pause, resume or delete them |
 | `/cancel` | abandon the current selection |
 | `/quiet` | silence a firing alarm |
 | `/testalarm` | check the alarm actually makes noise |
@@ -123,6 +152,7 @@ absolutely, as `voice.py` does for `ffmpeg`.
 | File | |
 | --- | --- |
 | `telegram_bot.py` | the bot: UI, API client, seat rendering, checkout, standing orders, radar, alarm |
+| `orders.json` | standing orders placed via `/watch`, so they survive a restart (gitignored) |
 | `dashboard.py` | aiohttp control panel on `:8808`, running in the bot's own event loop |
 | `voice.py` | offline speech recognition and the learned voice profile |
 | `static/index.html` | the dashboard front-end |

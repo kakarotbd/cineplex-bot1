@@ -5,7 +5,8 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ConversationHandler, ContextTypes
@@ -176,6 +177,100 @@ TARGET_ORDERS = [
 ]
 TARGET_POLL_INTERVAL = 120        # seconds; slower than 60s to stay clear of the rate limiter
 _target_lock = asyncio.Lock()     # a booking outlasts the poll interval
+
+# --- Orders created from Telegram -----------------------------------------
+# The list above is seeded in source and belongs to whoever edits the file.
+# Orders placed through /watch are owned by the user instead, so they have to
+# outlive a restart — a standing order that evaporates when launchd bounces the
+# process is worse than useless, because you'd still be counting on it.
+ORDERS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "orders.json")
+
+# Only these keys are written back. Anything else on an order is either derived
+# or per-run state that must not be resurrected from an old file.
+PERSIST_FIELDS = (
+    "id", "name", "enabled", "loc_id", "show_date", "movie_keyword",
+    "hall_type", "hall_preference", "show_time", "time_after", "exclude_rows",
+    "allowed_weekdays", "seats", "seat_options", "seat_count", "auto_book",
+    "alarm", "done", "created",
+)
+
+def save_user_orders():
+    """Persist every user-created order. Called after any change."""
+    rows = []
+    for o in TARGET_ORDERS:
+        if not o.get("user"):
+            continue                      # built-ins live in source, not here
+        rows.append({k: (list(v) if isinstance(v, tuple) else v)
+                     for k, v in o.items() if k in PERSIST_FIELDS})
+    tmp = ORDERS_PATH + ".tmp"
+    try:
+        with open(tmp, "w") as fh:
+            json.dump(rows, fh, indent=2)
+        os.replace(tmp, ORDERS_PATH)      # atomic: a crash mid-write can't truncate
+    except Exception as e:
+        logger.error(f"🎯 could not save orders: {e}")
+
+def load_user_orders():
+    """Restore saved orders into TARGET_ORDERS at startup."""
+    try:
+        with open(ORDERS_PATH) as fh:
+            rows = json.load(fh)
+    except FileNotFoundError:
+        return 0
+    except Exception as e:
+        logger.error(f"🎯 could not read {ORDERS_PATH}: {e}")
+        return 0
+
+    loaded = 0
+    for row in rows:
+        try:
+            # Re-flow through new_order so a file written by an older build
+            # still gets every field the current code expects.
+            o = new_order(**{k: v for k, v in row.items() if k in PERSIST_FIELDS})
+            o["user"] = True
+            # Notification latches are deliberately not persisted: after a
+            # restart you want to be told again that the show is live.
+            o["notified_onsale"] = False
+            o["notified_seats"] = False
+            o["seen_live"] = False
+            TARGET_ORDERS.append(o)
+            loaded += 1
+        except Exception as e:
+            logger.error(f"🎯 skipping bad saved order {row.get('name')!r}: {e}")
+    return loaded
+
+def add_user_order(order):
+    """Register a new user order and write it to disk."""
+    order["user"] = True
+    order.setdefault("id", f"o{int(time.time() * 1000) % 1_000_000_000}")
+    order.setdefault("created", datetime.now().isoformat(timespec="seconds"))
+    TARGET_ORDERS.append(order)
+    save_user_orders()
+    return order
+
+def describe_order(o, short=False):
+    """One-line-per-fact summary, shared by Telegram, /orders and the log."""
+    when = (format_time(o["show_time"]) if o.get("show_time")
+            else f"after {format_time(o['time_after'])}" if o.get("time_after")
+            else "any time")
+    if o.get("seat_options"):
+        what = " or ".join("+".join(g) for g in o["seat_options"])
+    elif o.get("seats"):
+        what = ", ".join(o["seats"])
+    else:
+        what = f"{o.get('seat_count', 1)} together"
+    bits = [
+        f"📍 {LOCATIONS.get(o['loc_id'], o['loc_id'])}",
+        f"🎬 {o.get('movie_keyword') or 'any movie'}",
+        f"📅 {pretty_date(o['show_date']) if o.get('show_date') else 'any date'}"
+        + (" · Fri/Sat only" if o.get("allowed_weekdays") else ""),
+        f"🕒 {when}",
+        f"💺 {what}"
+        + (f" · not rows {'/'.join(o['exclude_rows'])}" if o.get("exclude_rows") else ""),
+        ("🤖 books automatically" if o.get("auto_book") else "🔔 alerts only"),
+    ]
+    return " · ".join(bits) if short else "\n".join(bits)
 
 def normalize_seat(title):
     """'E04' / 'E4' / 'e 4' all collapse to 'E4'.
@@ -713,10 +808,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             row = []
     if row:
         keyboard.append(row)
-        
+
+    # Booking a show that exists is the top half of this bot; waiting for one
+    # that doesn't yet is the other half, so it gets a door on the front screen.
+    armed = sum(1 for o in TARGET_ORDERS if o.get("enabled") and not o.get("done"))
+    keyboard.append([InlineKeyboardButton("🎯  Watch for future tickets",
+                                          callback_data="w_new")])
+    if TARGET_ORDERS:
+        keyboard.append([InlineKeyboardButton(
+            f"📋  My standing orders ({armed} watching)",
+            callback_data="ord_list")])
+
     reply_markup = InlineKeyboardMarkup(keyboard)
     await update.message.reply_text(
-        panel(step=1, prompt="Choose your cinema 👇"),
+        panel(step=1, prompt="Choose your cinema 👇",
+              note="_Tickets not on sale yet? Tap *Watch for future tickets* and\n"
+                   "I'll book them the moment they go live._"),
         reply_markup=reply_markup,
         parse_mode="Markdown"
     )
@@ -2388,9 +2495,434 @@ async def monitor_movies_job(context: ContextTypes.DEFAULT_TYPE):
                     build_alert_message(info["title"], info["locations"], total, scanned, capped)
                 )
 
+# ---------------------------------------------------------------------------
+# Standing orders, placed from Telegram
+# ---------------------------------------------------------------------------
+# The point of this flow is to describe a ticket that does not exist yet. So
+# every step has to work when the show isn't published: the movie can be typed
+# rather than picked, and the date can be one the site hasn't listed. The order
+# then sits on the poll timer until reality catches up with it.
+
+W_CINEMA, W_MOVIE, W_DATE, W_TIME, W_COUNT, W_SEATS, W_CONFIRM = range(10, 17)
+
+WATCH_STEPS = ["Cinema", "Movie", "Date", "Time", "Seats", "Confirm"]
+
+def watch_panel(step, facts=None, prompt=None, note=None):
+    """Same shape as the booking panel, but with this flow's own breadcrumb."""
+    out = ["🎯 *STANDING ORDER*", RULE,
+           "_" + " › ".join(f"*{n}*" if i + 1 == step else n
+                            for i, n in enumerate(WATCH_STEPS)) + "_", ""]
+    out += list(facts or [])
+    if facts:
+        out.append("")
+    if note:
+        out += [note, ""]
+    if prompt:
+        out.append(prompt)
+    return "\n".join(out).strip()
+
+def clean_input(text, limit=60):
+    """Strip Markdown control characters out of anything the user typed.
+
+    Their text is echoed back inside a Markdown message; an unpaired `*` or `_`
+    breaks the parse and Telegram rejects the whole send.
+    """
+    return re.sub(r"[*_`\[\]()~>#+=|{}.!\\-]", " ", str(text))[:limit].strip()
+
+def draft(context):
+    return context.user_data.setdefault("watch", {})
+
+def draft_facts(context):
+    """Show the choices made so far, so the flow never loses its place."""
+    d = draft(context)
+    facts = []
+    if d.get("loc_id"):
+        facts.append(f"📍 {LOCATIONS.get(d['loc_id'])}")
+    if "movie_keyword" in d:
+        facts.append(f"🎬 {clean_input(d.get('movie_label') or 'any movie')}")
+    if "show_date" in d:
+        facts.append(f"📅 {pretty_date(d['show_date']) if d['show_date'] else 'any date'}"
+                     + (" · Fri/Sat" if d.get("weekend_only") else ""))
+    if "time_after" in d:
+        facts.append(f"🕒 {'after ' + format_time(d['time_after']) if d['time_after'] else 'any time'}")
+    if d.get("seat_count"):
+        facts.append(f"💺 {d['seat_count']} seat{'s' if d['seat_count'] != 1 else ''}")
+    return facts
+
+async def watch_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/watch — begin building a standing order."""
+    context.user_data["watch"] = {}
+    rows, row = [], []
+    for loc_id, loc_name in LOCATIONS.items():
+        row.append(InlineKeyboardButton(loc_name, callback_data=f"w_loc_{loc_id}"))
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("✖  Cancel", callback_data="w_cancel")])
+
+    text = watch_panel(
+        1,
+        note="I'll watch for tickets that aren't on sale yet and grab them the\n"
+             "moment they appear — even at 3am.",
+        prompt="Which cinema? 👇")
+    target = update.message or update.callback_query.message
+    if update.callback_query:
+        await update.callback_query.answer()
+        await safe_edit_message(update.callback_query, text,
+                                reply_markup=InlineKeyboardMarkup(rows))
+    else:
+        await target.reply_text(text, reply_markup=InlineKeyboardMarkup(rows),
+                                parse_mode="Markdown")
+    return W_CINEMA
+
+async def watch_cinema(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer("Loading what's showing… ⏳")
+    d = draft(context)
+    d["loc_id"] = int(query.data.rsplit("_", 1)[1])
+
+    # Whatever is listed today, offered as shortcuts. The film you're actually
+    # waiting for is usually NOT here yet — that's what the typed option is for.
+    movies = {}
+    try:
+        headers = await get_valid_headers()
+        resp = await safe_api_post(http(), f"{API_BASE}/get-showdate", headers,
+                                   {"location": d["loc_id"]})
+        for day in api_list(resp):
+            for m in day.get("availableMovies", []):
+                if m.get("movie_title"):
+                    movies[m["movie_title"]] = m["movie_title"]
+    except Exception as e:
+        logger.error(f"🎯 /watch could not list movies: {e}")
+
+    rows = []
+    for title in list(movies)[:12]:
+        rows.append([InlineKeyboardButton(f"🎬 {title[:50]}",
+                                          callback_data=f"w_mv_{title[:40]}")])
+    rows.append([InlineKeyboardButton("✏️  Type a title (not listed yet)",
+                                      callback_data="w_mv_TYPE")])
+    rows.append([InlineKeyboardButton("🍿  Any movie", callback_data="w_mv_ANY")])
+    rows.append([InlineKeyboardButton("✖  Cancel", callback_data="w_cancel")])
+
+    await safe_edit_message(query, watch_panel(
+        2, facts=draft_facts(context),
+        note=("Showing now at this cinema:" if movies
+              else "_Nothing is listed at this cinema right now._"),
+        prompt="Pick a film, or type the name of one that isn't out yet 👇"),
+        reply_markup=InlineKeyboardMarkup(rows))
+    return W_MOVIE
+
+async def watch_movie(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    d = draft(context)
+    choice = query.data[len("w_mv_"):]
+
+    if choice == "TYPE":
+        await safe_edit_message(query, watch_panel(
+            2, facts=draft_facts(context),
+            note="Part of the title is enough — matching is on a substring, so\n"
+                 "`spider` catches every Spider-Man listing.",
+            prompt="Send me the film's name 👇"))
+        return W_MOVIE
+
+    if choice == "ANY":
+        d["movie_keyword"], d["movie_label"] = "", "any movie"
+    else:
+        d["movie_keyword"], d["movie_label"] = choice.lower(), choice
+    return await ask_date(update, context)
+
+async def watch_movie_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    d = draft(context)
+    raw = clean_input(update.message.text)
+    if not raw:
+        await update.message.reply_text("That came through empty — try again?")
+        return W_MOVIE
+    d["movie_keyword"], d["movie_label"] = raw.lower(), raw
+    return await ask_date(update, context)
+
+async def ask_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Offer the next three weeks, published or not."""
+    rows, row = [], []
+    today = datetime.now().date()
+    for i in range(21):
+        day = today + timedelta(days=i)
+        label = "Today" if i == 0 else "Tomorrow" if i == 1 else day.strftime("%a %-d %b")
+        row.append(InlineKeyboardButton(label,
+                                        callback_data=f"w_date_{day.isoformat()}"))
+        if len(row) == 3:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("📅  Any date", callback_data="w_date_ANY"),
+                 InlineKeyboardButton("🗓  Any weekend", callback_data="w_date_WEEKEND")])
+    rows.append([InlineKeyboardButton("✖  Cancel", callback_data="w_cancel")])
+
+    text = watch_panel(
+        3, facts=draft_facts(context),
+        note="Dates the site hasn't published yet are fine — that's the point.",
+        prompt="Which date? 👇")
+    if update.callback_query:
+        await safe_edit_message(update.callback_query, text,
+                                reply_markup=InlineKeyboardMarkup(rows))
+    else:
+        await update.message.reply_text(text, parse_mode="Markdown",
+                                        reply_markup=InlineKeyboardMarkup(rows))
+    return W_DATE
+
+async def watch_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    d = draft(context)
+    choice = query.data[len("w_date_"):]
+    if choice == "ANY":
+        d["show_date"], d["weekend_only"] = None, False
+    elif choice == "WEEKEND":
+        d["show_date"], d["weekend_only"] = None, True
+    else:
+        d["show_date"], d["weekend_only"] = choice, False
+
+    rows = [
+        [InlineKeyboardButton("🕐  Any time", callback_data="w_time_ANY")],
+        [InlineKeyboardButton("After 12 PM", callback_data="w_time_12:00:00"),
+         InlineKeyboardButton("After 3 PM", callback_data="w_time_15:00:00")],
+        [InlineKeyboardButton("After 6 PM", callback_data="w_time_18:00:00"),
+         InlineKeyboardButton("After 9 PM", callback_data="w_time_21:00:00")],
+        [InlineKeyboardButton("✖  Cancel", callback_data="w_cancel")],
+    ]
+    await safe_edit_message(query, watch_panel(
+        4, facts=draft_facts(context),
+        prompt="Earliest showtime you'd accept? 👇"),
+        reply_markup=InlineKeyboardMarkup(rows))
+    return W_TIME
+
+async def watch_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    d = draft(context)
+    choice = query.data[len("w_time_"):]
+    d["time_after"] = None if choice == "ANY" else choice
+
+    rows, row = [], []
+    for n in range(1, 7):
+        row.append(InlineKeyboardButton(str(n), callback_data=f"w_cnt_{n}"))
+    rows.append(row)
+    rows.append([InlineKeyboardButton("✖  Cancel", callback_data="w_cancel")])
+    await safe_edit_message(query, watch_panel(
+        5, facts=draft_facts(context),
+        note="They'll be booked side by side, as close to the middle as the\n"
+             "hall allows.",
+        prompt="How many seats? 👇"),
+        reply_markup=InlineKeyboardMarkup(rows))
+    return W_COUNT
+
+async def watch_count(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    d = draft(context)
+    d["seat_count"] = int(query.data.rsplit("_", 1)[1])
+
+    rows = [
+        [InlineKeyboardButton("🎯  Best available, near the middle",
+                              callback_data="w_seat_BEST")],
+        [InlineKeyboardButton("🚫  Best, but never rows A–C",
+                              callback_data="w_seat_NOFRONT")],
+        [InlineKeyboardButton("✏️  Name exact seats", callback_data="w_seat_TYPE")],
+        [InlineKeyboardButton("✖  Cancel", callback_data="w_cancel")],
+    ]
+    await safe_edit_message(query, watch_panel(
+        5, facts=draft_facts(context),
+        prompt="Which seats? 👇"), reply_markup=InlineKeyboardMarkup(rows))
+    return W_SEATS
+
+async def watch_seats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    d = draft(context)
+    choice = query.data[len("w_seat_"):]
+
+    if choice == "TYPE":
+        await safe_edit_message(query, watch_panel(
+            5, facts=draft_facts(context),
+            note="Give me a block of exactly "
+                 f"{d['seat_count']} — e.g. `K09, K10, K11, K12`.\n"
+                 "Add a second block after a `/` and it becomes the fallback:\n"
+                 "`K09,K10 / L09,L10`",
+            prompt="Send the seat names 👇"))
+        return W_SEATS
+
+    d["exclude_rows"] = ("A", "B", "C") if choice == "NOFRONT" else ()
+    d["seat_options"] = None
+    return await watch_review(update, context)
+
+async def watch_seats_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    d = draft(context)
+    groups = []
+    for chunk in update.message.text.split("/"):
+        names = [s.strip().upper() for s in re.split(r"[,\s]+", chunk) if s.strip()]
+        if names:
+            groups.append(names)
+    if not groups:
+        await update.message.reply_text("I couldn't read any seat names — try `K09, K10`.",
+                                        parse_mode="Markdown")
+        return W_SEATS
+    bad = [g for g in groups if len(g) != d["seat_count"]]
+    if bad:
+        await update.message.reply_text(
+            f"Each block needs exactly {d['seat_count']} seat"
+            f"{'s' if d['seat_count'] != 1 else ''}; "
+            f"`{', '.join(bad[0])}` has {len(bad[0])}.\n\nTry again 👇",
+            parse_mode="Markdown")
+        return W_SEATS
+    d["seat_options"] = groups
+    d["exclude_rows"] = ()
+    return await watch_review(update, context)
+
+async def watch_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    d = draft(context)
+    preview = new_order(**_draft_to_order(d, auto_book=True))
+    rows = [
+        [InlineKeyboardButton("✅  Arm it — book automatically",
+                              callback_data="w_go_BOOK")],
+        [InlineKeyboardButton("🔔  Just alert me, don't book",
+                              callback_data="w_go_ALERT")],
+        [InlineKeyboardButton("✖  Cancel", callback_data="w_cancel")],
+    ]
+    text = watch_panel(
+        6, facts=[describe_order(preview)],
+        note="Checked every 2 minutes. Auto-booking stops at the payment page —\n"
+             "it reserves the seats and sends you the link. It never pays.",
+        prompt="Arm this order? 👇")
+    if update.callback_query:
+        await safe_edit_message(update.callback_query, text,
+                                reply_markup=InlineKeyboardMarkup(rows))
+    else:
+        await update.message.reply_text(text, parse_mode="Markdown",
+                                        reply_markup=InlineKeyboardMarkup(rows))
+    return W_CONFIRM
+
+def _draft_to_order(d, auto_book):
+    """Translate the collected answers into new_order() keyword arguments."""
+    label = d.get("movie_label") or "any movie"
+    where = LOCATIONS.get(d["loc_id"], d["loc_id"])
+    when = pretty_date(d["show_date"]) if d.get("show_date") else "any date"
+    return {
+        "name": f"{where} · {label} · {when} · {d['seat_count']} seat"
+                f"{'s' if d['seat_count'] != 1 else ''}",
+        "loc_id": d["loc_id"],
+        "show_date": d.get("show_date"),
+        "movie_keyword": d.get("movie_keyword", ""),
+        "time_after": d.get("time_after"),
+        "seat_count": d["seat_count"],
+        "seat_options": d.get("seat_options"),
+        "exclude_rows": tuple(d.get("exclude_rows") or ()),
+        "allowed_weekdays": WEEKEND if d.get("weekend_only") else None,
+        "auto_book": auto_book,
+    }
+
+async def watch_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer("Arming…")
+    d = draft(context)
+    auto = query.data.endswith("BOOK")
+    order = add_user_order(new_order(**_draft_to_order(d, auto_book=auto)))
+    context.user_data.pop("watch", None)
+
+    logger.info(f"🎯 new standing order via Telegram: {order['name']} "
+                f"| {describe_order(order, short=True)}")
+    await safe_edit_message(query, watch_panel(
+        6, facts=[describe_order(order)],
+        note="✅ *Armed.* I'm watching from now on.",
+        prompt="`/orders` to see or cancel it  ·  `/watch` to add another"),
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("➕  Add another", callback_data="w_new")],
+            [InlineKeyboardButton("📋  My orders", callback_data="ord_list")],
+        ]))
+    return ConversationHandler.END
+
+async def watch_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.pop("watch", None)
+    if update.callback_query:
+        await update.callback_query.answer("Cancelled")
+        await safe_edit_message(update.callback_query,
+                                "🎯 *Standing order cancelled.*\n\n"
+                                "`/watch` to start over.")
+    else:
+        await update.message.reply_text("🎯 Standing order cancelled.",
+                                        parse_mode="Markdown")
+    return ConversationHandler.END
+
+# --- Managing existing orders ----------------------------------------------
+
+def orders_screen():
+    """The /orders list, rebuilt from live state on every render."""
+    if not TARGET_ORDERS:
+        return ("🎯 *STANDING ORDERS*\n" + RULE +
+                "\n\n_None yet._\n\nUse `/watch` to add one.", None)
+
+    lines, rows = ["🎯 *STANDING ORDERS*", RULE, ""], []
+    for i, o in enumerate(TARGET_ORDERS):
+        state = ("✅ booked" if o.get("done") else
+                 "🟢 watching" if o.get("enabled") else "⏸ paused")
+        origin = "" if o.get("user") else "  _(built-in)_"
+        lines.append(f"*{i + 1}. {clean_input(o.get('name','order'), 80)}*{origin}")
+        lines.append(f"   {state} · {describe_order(o, short=True)}")
+        lines.append("")
+        rows.append([
+            InlineKeyboardButton(
+                f"{'⏸ Pause' if o.get('enabled') else '▶️ Resume'} {i + 1}",
+                callback_data=f"ord_toggle_{i}"),
+            InlineKeyboardButton(f"🗑 Delete {i + 1}",
+                                 callback_data=f"ord_del_{i}"),
+        ])
+    rows.append([InlineKeyboardButton("➕  New standing order",
+                                      callback_data="w_new")])
+    return "\n".join(lines).strip(), InlineKeyboardMarkup(rows)
+
+async def cmd_orders(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text, markup = orders_screen()
+    if update.callback_query:
+        await update.callback_query.answer()
+        await safe_edit_message(update.callback_query, text, reply_markup=markup)
+    else:
+        await update.message.reply_text(text, reply_markup=markup,
+                                        parse_mode="Markdown")
+
+async def orders_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    action, _, idx = query.data[len("ord_"):].rpartition("_")
+    try:
+        i = int(idx)
+        order = TARGET_ORDERS[i]
+    except (ValueError, IndexError):
+        await query.answer("That order is gone — refreshing.")
+        return await cmd_orders(update, context)
+
+    if action == "del":
+        TARGET_ORDERS.pop(i)
+        await query.answer("Deleted")
+        logger.info(f"🎯 order deleted via Telegram: {order.get('name')}")
+    else:
+        order["enabled"] = not order.get("enabled")
+        if order["enabled"]:
+            # Re-arming a fulfilled order has to clear the latch, or the poller
+            # skips it forever.
+            order["done"] = False
+        await query.answer("Watching" if order["enabled"] else "Paused")
+        logger.info(f"🎯 order {'resumed' if order['enabled'] else 'paused'} "
+                    f"via Telegram: {order.get('name')}")
+    save_user_orders()
+    return await cmd_orders(update, context)
+
 def main():
     write_heartbeat(started=datetime.now().isoformat(timespec="seconds"),
                     last_tick=datetime.now().isoformat(timespec="seconds"))
+
+    restored = load_user_orders()
+    if restored:
+        logger.info(f"🎯 Restored {restored} standing order(s) from {ORDERS_PATH}")
+
     app = Application.builder().token(config.BOT_TOKEN).build()
 
     conv_handler = ConversationHandler(
@@ -2410,9 +2942,42 @@ def main():
         allow_reentry=True,
     )
 
+    # Standing-order builder. Registered before the booking conversation so its
+    # own w_* callbacks are never swallowed by that one's re-entry.
+    watch_conv = ConversationHandler(
+        entry_points=[
+            CommandHandler("watch", watch_start),
+            CallbackQueryHandler(watch_start, pattern="^w_new$"),
+        ],
+        states={
+            W_CINEMA: [CallbackQueryHandler(watch_cinema, pattern="^w_loc_")],
+            W_MOVIE: [
+                CallbackQueryHandler(watch_movie, pattern="^w_mv_"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, watch_movie_text),
+            ],
+            W_DATE: [CallbackQueryHandler(watch_date, pattern="^w_date_")],
+            W_TIME: [CallbackQueryHandler(watch_time, pattern="^w_time_")],
+            W_COUNT: [CallbackQueryHandler(watch_count, pattern="^w_cnt_")],
+            W_SEATS: [
+                CallbackQueryHandler(watch_seats, pattern="^w_seat_"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, watch_seats_text),
+            ],
+            W_CONFIRM: [CallbackQueryHandler(watch_confirm, pattern="^w_go_")],
+        },
+        fallbacks=[
+            CallbackQueryHandler(watch_cancel, pattern="^w_cancel$"),
+            CommandHandler("cancel", watch_cancel),
+        ],
+        allow_reentry=True,
+    )
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("quiet", cmd_quiet))
     app.add_handler(CommandHandler("testalarm", cmd_testalarm))
+    app.add_handler(CommandHandler("orders", cmd_orders))
+    app.add_handler(watch_conv)
+    app.add_handler(CallbackQueryHandler(cmd_orders, pattern="^ord_list$"))
+    app.add_handler(CallbackQueryHandler(orders_action, pattern="^ord_(toggle|del)_"))
     app.add_handler(CallbackQueryHandler(handle_location, pattern="^loc_"))
     app.add_handler(CallbackQueryHandler(handle_movie, pattern="^movie_"))
     app.add_handler(CallbackQueryHandler(handle_date, pattern="^date_"))
@@ -2442,16 +3007,20 @@ def main():
                 logger.error(f"🖥️ Dashboard failed to start: {e}")
         app.post_init = _boot_dashboard
 
+        # Always scheduled, even with nothing armed: orders are now created at
+        # runtime from /watch, and a job that only exists when the list was
+        # non-empty at boot would silently never run for them. The job itself
+        # returns immediately when there is nothing pending.
+        app.job_queue.run_repeating(
+            target_booking_job,
+            interval=TARGET_POLL_INTERVAL,
+            first=5,
+            name="target_booking"
+        )
         armed = [o for o in TARGET_ORDERS if o["enabled"] and not o["done"]]
+        logger.info(f"🎯 Standing-order watch every {TARGET_POLL_INTERVAL}s "
+                    f"— {len(armed)} armed. /watch to add one.")
         if armed:
-            app.job_queue.run_repeating(
-                target_booking_job,
-                interval=TARGET_POLL_INTERVAL,
-                first=5,
-                name="target_booking"
-            )
-            logger.info(f"🎯 {len(armed)} standing order(s) armed "
-                        f"— checking every {TARGET_POLL_INTERVAL}s:")
             for t in armed:
                 when = (format_time(t["show_time"]) if t.get("show_time")
                         else f"after {format_time(t['time_after'])}" if t.get("time_after")

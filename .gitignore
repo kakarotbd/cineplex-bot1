@@ -8,6 +8,8 @@ login.json
 *.rtf
 
 # ---- runtime state ----------------------------------------------------------
+# standing orders placed via /watch — your bookings, not the project's
+orders.json
 heartbeat.json
 .watchdog_state.json
 voice_profile.json
