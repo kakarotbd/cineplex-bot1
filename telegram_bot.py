@@ -382,9 +382,77 @@ async def get_valid_headers(force_refresh=False):
         logger.error("❌ CRITICAL: Could not find 'authorization' token! Your login.json session has expired. Please run playwright codegen again.")
     else:
         logger.info("✅ Successfully acquired fresh API tokens.")
-        publish_session(CACHED_HEADERS)
+        # NOTE: the operator session is deliberately NOT published to the public
+        # site — that would let strangers browse (and potentially book) on the
+        # owner's account. The public site gets its own GUEST session instead,
+        # via fetch_guest_session() below.
 
     return CACHED_HEADERS
+
+async def fetch_guest_session():
+    """Mint a fresh GUEST session on ticket.cineplexbd.com and publish it for
+    the public watch site.
+
+    Guest-login is gated by reCAPTCHA, which only runs on Cineplex's own domain,
+    so it can't be called from a server or our own page — but a real browser on
+    their site passes it. So the bot (which already drives Playwright) clicks
+    'GUEST LOGIN', reads the guest token from the response, and publishes it.
+    This keeps the owner's account out of the public site entirely: the site
+    reads showtimes and seats as an anonymous guest."""
+    got = {}
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True, args=[
+                "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
+                "--disable-software-rasterizer"])
+            page = await (await browser.new_context()).new_page()
+
+            async def on_req(r):
+                if r.url.endswith("/guest-login"):
+                    h = await r.all_headers()
+                    got["device-key"] = h.get("device-key")
+                    got["appsource"] = h.get("appsource", "web")
+
+            async def on_resp(resp):
+                if resp.url.endswith("/guest-login"):
+                    try:
+                        got["token"] = (await resp.json()).get("data", {}).get("token")
+                    except Exception:
+                        pass
+
+            page.on("request", on_req)
+            page.on("response", on_resp)
+            try:
+                await page.goto("https://ticket.cineplexbd.com/home",
+                                wait_until="domcontentloaded", timeout=45000)
+                await asyncio.sleep(4)
+                await page.get_by_text("GUEST LOGIN", exact=False).first.click(timeout=10000)
+                for _ in range(30):
+                    if got.get("token"):
+                        break
+                    await asyncio.sleep(0.5)
+            finally:
+                await browser.close()
+    except Exception as e:
+        logger.warning(f"👤 guest session fetch failed: {e}")
+        return False
+
+    if not (got.get("token") and got.get("device-key")):
+        logger.warning("👤 guest session: no token captured; keeping previous.")
+        return False
+
+    headers = {
+        "authorization": "Bearer " + got["token"],
+        "device-key": got["device-key"],
+        "appsource": got.get("appsource", "web"),
+        "content-type": "application/json",
+    }
+    publish_session(headers)
+    logger.info("👤 Published a fresh GUEST session for the public site.")
+    return True
+
+async def guest_session_job(context: ContextTypes.DEFAULT_TYPE):
+    await fetch_guest_session()
 
 # The bot is the only process that should ever drive a browser — two Playwright
 # instances on one machine exhaust its process slots. So the bot publishes the
@@ -3122,6 +3190,13 @@ def main():
         app.job_queue.run_repeating(heartbeat_job, interval=60, first=1,
                                     name="heartbeat")
         logger.info(f"💓 Heartbeat every 60s -> {HEARTBEAT_PATH}")
+
+        # Refresh the GUEST session the public site reads with. Guest tokens
+        # expire, so re-mint one on a timer; the owner's account is never
+        # published to the site.
+        app.job_queue.run_repeating(guest_session_job, interval=1200, first=3,
+                                    name="guest_session")
+        logger.info("👤 Guest session for public site — refreshing every 1200s.")
 
         # The control panel shares this process, so it sees live state rather
         # than a copy. Started via post_init so it joins the running loop.

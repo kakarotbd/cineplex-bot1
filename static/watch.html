@@ -48,8 +48,8 @@
   .screen-lbl{text-align:center;color:var(--muted);letter-spacing:.3em;font-size:.7rem;margin-bottom:.8rem}
   .seatgrid{overflow-x:auto;padding-bottom:.4rem}
   .seatrow{display:grid;gap:4px;margin-bottom:4px;align-items:center}
-  .seat{font-size:9px;line-height:1;padding:0;height:20px;border-radius:4px;border:1px solid transparent;
-    display:flex;align-items:center;justify-content:center;color:#0c0f16}
+  .seat{font-size:8px;line-height:1;padding:0;height:22px;min-width:28px;border-radius:4px;border:1px solid transparent;
+    display:flex;align-items:center;justify-content:center;color:#0c0f16;white-space:nowrap}
   .seat.free{background:#cfe8ff;cursor:pointer}
   .seat.free:hover{background:#9ccdff}
   .seat.sel{background:var(--accent2);color:#fff;border-color:#fff}
@@ -236,7 +236,7 @@ async function showSeatMap(pid, el){
   if(!data.rows || !data.rows.length){ $('seatarea').innerHTML='<div class="spin">No seat map (show may not be on sale yet).</div>'; return; }
 
   const nCols = data.colMax - data.colMin + 1;
-  const gridCols = `24px repeat(${nCols}, 1fr)`;
+  const gridCols = `24px repeat(${nCols}, minmax(30px, 1fr))`;
   let html = `<div class="screen-lbl">SCREEN</div><div class="screen"></div>
     <div class="legend"><span><i style="background:#cfe8ff"></i>available</span>
       <span><i style="background:#4a9eff"></i>selected</span>
@@ -250,7 +250,7 @@ async function showSeatMap(pid, el){
       const s=at[c], gc=c-data.colMin+2;
       if(!s){ html+=`<div style="grid-column:${gc}"></div>`; continue; }
       const cls = s.free?'seat free':'seat taken';
-      html += `<div class="${cls}" style="grid-column:${gc}" data-title="${s.title}" title="${s.title}">${s.title.replace(/^[A-Z]+/,'')}</div>`;
+      html += `<div class="${cls}" style="grid-column:${gc}" data-title="${s.title}" title="${s.title}">${s.title}</div>`;
     }
     html += `</div>`;
   }
