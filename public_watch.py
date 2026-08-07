@@ -273,12 +273,15 @@ async def api_showtimes(request):
                 pid = st.get("programId")
                 if not pid:
                     continue
+                prices = [p.get("unitPrice") for p in (st.get("seatPrices") or [])
+                          if p.get("unitPrice")]
                 out.append({
                     "programId": pid,
                     "time": tb.format_time(st.get("showTime")),
                     "raw_time": st.get("showTime"),
                     "hall": screen.get("screenTitle"),
                     "type": screen.get("screenTypeName"),
+                    "price": int(min(prices)) if prices else None,
                 })
         out.sort(key=lambda s: s.get("raw_time") or "")
         return _json({"showtimes": out})
@@ -308,6 +311,43 @@ async def api_seatcount(request):
     except Exception as e:
         log.error(f"/api/seatcount failed: {e}")
         return _json({"free": None, "total": None})
+
+async def api_seats(request):
+    """Seat layout for one showtime as JSON, for the clickable grid: rows in
+    display order, each seat with its title, column and free/taken state."""
+    try:
+        loc_id = int(request.query.get("loc", "0"))
+        pid = int(request.query.get("programId", "0"))
+    except ValueError:
+        return _json({"rows": []})
+    try:
+        headers = await session_headers()
+        seat = tb.api_dict(await tb.safe_api_post(
+            tb.http(), f"{tb.API_BASE}/get-seat", headers,
+            {"location": loc_id, "programId": pid}))
+        seats = [s for t in seat.get("seatTypes", []) for s in t.get("seatStatus", [])]
+        if not seats:
+            return _json({"rows": [], "colMin": 0, "colMax": 0})
+        cols = [s.get("colPosition", 1) for s in seats]
+        col_min, col_max = min(cols), max(cols)
+        by_row = {}
+        for s in seats:
+            by_row.setdefault(s.get("rowPosition", 0), []).append({
+                "title": s.get("seatTitle"),
+                "col": s.get("colPosition", 1),
+                "free": s.get("seatStatus") == 1,
+            })
+        rows = []
+        for rp in sorted(by_row):                      # ascending == back row first
+            row_seats = sorted(by_row[rp], key=lambda x: x["col"])
+            label = re.sub(r"[0-9].*$", "", row_seats[0]["title"] or "") if row_seats else ""
+            rows.append({"label": label, "seats": row_seats})
+        free = sum(1 for s in seats if s.get("seatStatus") == 1)
+        return _json({"rows": rows, "colMin": col_min, "colMax": col_max,
+                      "free": free, "total": len(seats)})
+    except Exception as e:
+        log.error(f"/api/seats failed: {e}")
+        return _json({"rows": []})
 
 async def api_seatmap(request):
     """The seat map for one showtime, rendered as a PNG (same renderer the bot
@@ -588,6 +628,7 @@ def build_app():
     app.router.add_get("/api/dates", api_dates)
     app.router.add_get("/api/showtimes", api_showtimes)
     app.router.add_get("/api/seatcount", api_seatcount)
+    app.router.add_get("/api/seats", api_seats)
     app.router.add_get("/api/seatmap", api_seatmap)
     app.router.add_post("/api/watch", api_watch)
     app.router.add_static("/static/", STATIC)

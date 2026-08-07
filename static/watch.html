@@ -41,9 +41,26 @@
   .pill{font-size:.78rem;font-weight:700;padding:.2rem .5rem;border-radius:999px;white-space:nowrap}
   .pill.free{background:#173a26;color:var(--ok)}.pill.low{background:#3a2f14;color:var(--warn)}
   .pill.none{background:#3a1b1b;color:var(--err)}.pill.q{background:#222836;color:var(--muted)}
-  .seatwrap{margin-top:1rem;text-align:center}
-  .seatwrap img{max-width:100%;border-radius:12px;border:1px solid var(--line)}
-  .spin{color:var(--muted);font-size:.9rem;margin-top:.8rem}
+  .seatwrap{margin-top:1rem}
+  .spin{color:var(--muted);font-size:.9rem;margin-top:.8rem;text-align:center}
+  .screen{margin:.4rem auto 1rem;height:8px;width:70%;border-radius:6px;
+    background:linear-gradient(90deg,transparent,#6b5bd2,transparent)}
+  .screen-lbl{text-align:center;color:var(--muted);letter-spacing:.3em;font-size:.7rem;margin-bottom:.8rem}
+  .seatgrid{overflow-x:auto;padding-bottom:.4rem}
+  .seatrow{display:grid;gap:4px;margin-bottom:4px;align-items:center}
+  .seat{font-size:9px;line-height:1;padding:0;height:20px;border-radius:4px;border:1px solid transparent;
+    display:flex;align-items:center;justify-content:center;color:#0c0f16}
+  .seat.free{background:#cfe8ff;cursor:pointer}
+  .seat.free:hover{background:#9ccdff}
+  .seat.sel{background:var(--accent2);color:#fff;border-color:#fff}
+  .seat.taken{background:#2a3140;color:#566;cursor:not-allowed}
+  .rowlbl{font-size:9px;color:var(--muted);text-align:center}
+  .legend{display:flex;gap:1rem;justify-content:center;font-size:.75rem;color:var(--muted);margin:.4rem 0 1rem}
+  .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px}
+  .selbar{position:sticky;bottom:0;background:var(--card2);border:1px solid var(--line);border-radius:12px;
+    padding:.8rem 1rem;margin-top:1rem;display:flex;justify-content:space-between;align-items:center;gap:.8rem}
+  .selbar .sel-list{font-size:.85rem}.selbar .sel-list b{color:var(--accent)}
+  .selbar button{margin:0;width:auto;padding:.6rem 1rem;font-size:.9rem}
   .note{margin-top:1.6rem;font-size:.83rem;color:var(--muted);text-align:center;line-height:1.6}
   .note b{color:var(--ink)}
 </style>
@@ -175,11 +192,14 @@ async function loadShowtimes(){
   if(my!==showtimesReq) return;   // user changed selection meanwhile
   if(!showtimes.length){ $('showtimes').innerHTML='<div class="spin">No showtimes for this movie.</div>'; return; }
 
-  $('showtimes').innerHTML = showtimes.map(s=>`
-    <div class="show" data-pid="${s.programId}">
-      <div><div class="t">${s.time}</div><div class="h">${(s.hall||'')} ${s.type?('· '+s.type):''}</div></div>
+  window._price = {};
+  $('showtimes').innerHTML = showtimes.map(s=>{
+    window._price[s.programId] = s.price;
+    const pr = s.price ? ` · ৳${s.price}` : '';
+    return `<div class="show" data-pid="${s.programId}">
+      <div><div class="t">${s.time}${pr}</div><div class="h">${(s.hall||'')} ${s.type?('· '+s.type):''}</div></div>
       <span class="pill q" id="pill-${s.programId}">seats…</span>
-    </div>`).join('');
+    </div>`;}).join('');
   document.querySelectorAll('.show').forEach(el=>el.onclick=()=>showSeatMap(el.dataset.pid, el));
 
   // fill the seat counts a few at a time so we don't hammer the API
@@ -201,15 +221,72 @@ async function loadShowtimes(){
   await Promise.all([worker(),worker(),worker()]);   // concurrency 3
 }
 
-function showSeatMap(pid, el){
+/* ---- interactive, clickable seat map ---- */
+let selected = new Set();
+async function showSeatMap(pid, el){
   document.querySelectorAll('.show').forEach(x=>x.style.borderColor='');
   if(el) el.style.borderColor='var(--accent2)';
+  selected = new Set();
   const loc=$('cinema').value;
-  $('seatarea').innerHTML='<div class="spin">Loading seat map…</div>';
-  const img=new Image();
-  img.onload=()=>{ $('seatarea').innerHTML=''; $('seatarea').appendChild(img); };
-  img.onerror=()=>{ $('seatarea').innerHTML='<div class="spin">Seat map unavailable.</div>'; };
-  img.src=`/api/seatmap?loc=${loc}&programId=${pid}&t=${Date.now()}`;
+  window._pid = pid; window._loc = loc;
+  $('seatarea').innerHTML='<div class="spin">Loading seats…</div>';
+  let data;
+  try{ data = await j(`/api/seats?loc=${loc}&programId=${pid}`); }
+  catch(e){ $('seatarea').innerHTML='<div class="spin">Seat map unavailable.</div>'; return; }
+  if(!data.rows || !data.rows.length){ $('seatarea').innerHTML='<div class="spin">No seat map (show may not be on sale yet).</div>'; return; }
+
+  const nCols = data.colMax - data.colMin + 1;
+  const gridCols = `24px repeat(${nCols}, 1fr)`;
+  let html = `<div class="screen-lbl">SCREEN</div><div class="screen"></div>
+    <div class="legend"><span><i style="background:#cfe8ff"></i>available</span>
+      <span><i style="background:#4a9eff"></i>selected</span>
+      <span><i style="background:#2a3140"></i>taken</span></div>
+    <div class="seatgrid">`;
+  for(const row of data.rows){
+    html += `<div class="seatrow" style="grid-template-columns:${gridCols}">`;
+    html += `<div class="rowlbl">${row.label}</div>`;
+    const at = {}; row.seats.forEach(s=>at[s.col]=s);
+    for(let c=data.colMin;c<=data.colMax;c++){
+      const s=at[c], gc=c-data.colMin+2;
+      if(!s){ html+=`<div style="grid-column:${gc}"></div>`; continue; }
+      const cls = s.free?'seat free':'seat taken';
+      html += `<div class="${cls}" style="grid-column:${gc}" data-title="${s.title}" title="${s.title}">${s.title.replace(/^[A-Z]+/,'')}</div>`;
+    }
+    html += `</div>`;
+  }
+  html += `</div><div id="selbar"></div>`;
+  $('seatarea').innerHTML = html;
+  $('seatarea').querySelectorAll('.seat.free').forEach(el=>{
+    el.onclick=()=>toggleSeat(el);
+  });
+  renderSelbar();
+}
+
+function toggleSeat(el){
+  const t = el.dataset.title;
+  if(selected.has(t)){ selected.delete(t); el.classList.remove('sel'); }
+  else{
+    if(selected.size>=10){ return; }   // max 10
+    selected.add(t); el.classList.add('sel');
+  }
+  renderSelbar();
+}
+
+function renderSelbar(){
+  const bar=$('selbar'); if(!bar) return;
+  const price = window._price ? window._price[window._pid] : null;
+  const n = selected.size;
+  if(!n){ bar.className=''; bar.innerHTML='<p class="hint" style="text-align:center">Tap the light-blue seats to pick yours (up to 10).</p>'; return; }
+  const total = price? ` · ৳${price*n}` : '';
+  bar.className='selbar';
+  bar.innerHTML = `<div class="sel-list">Selected <b>${[...selected].join(', ')}</b> (${n})${total}</div>
+    <button id="holdbtn">Book these →</button>`;
+  $('holdbtn').onclick = holdSeats;
+}
+
+async function holdSeats(){
+  alert("Booking these seats: " + [...selected].join(', ') +
+        "\n\n(Booking flow is being set up — see the note below the site.)");
 }
 
 /* ---- watch form: movie dropdown ---- */
