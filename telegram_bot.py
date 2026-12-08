@@ -13,7 +13,17 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Mess
 from playwright.async_api import async_playwright, expect
 import httpx
 
-import config
+import os
+
+try:
+    import config
+except ModuleNotFoundError:
+    from types import SimpleNamespace
+
+    config = SimpleNamespace(
+        BOT_TOKEN=os.environ["CINEPLEX_BOT_TOKEN"],
+        CHAT_ID=os.environ.get("CINEPLEX_CHAT_ID")
+    )
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s", 
